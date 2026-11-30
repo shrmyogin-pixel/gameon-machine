@@ -597,6 +597,23 @@ class Experiments(unittest.TestCase):
         self.assertIn(text, ass)
 
 
+class ColourRange(unittest.TestCase):
+    def test_a_jpeg_still_does_not_make_the_file_full_range(self):
+        import cv2
+        import numpy as np
+        from clipper import news_render
+        from clipper.render import _ffmpeg, _ffmpeg_out
+        cfg = load_config()
+        with tempfile.TemporaryDirectory() as tmp:
+            jpg, out = Path(tmp) / "s.jpg", Path(tmp) / "o.mp4"
+            cv2.imwrite(str(jpg), np.random.default_rng(1).integers(0, 255, (640, 360, 3), np.uint8))
+            _ffmpeg(cfg, ["-loop", "1", "-t", "0.4", "-i", jpg, "-vf",
+                          f"{news_render.TV_RANGE}format=yuv420p", "-c:v", "libx264", out], timeout=60)
+            _, info = _ffmpeg_out(cfg, ["-i", out], timeout=60)
+        self.assertRegex(info, r"Video: h264.*yuv420p")
+        self.assertNotIn("yuvj420p", info)
+
+
 class Cuts(unittest.TestCase):
     def test_cuts_land_on_phrase_ends_within_the_limits(self):
         words = [[i, i + 0.4, "word." if i % 3 == 0 else "word"] for i in range(40)]

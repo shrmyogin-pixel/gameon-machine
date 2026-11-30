@@ -33,6 +33,7 @@ PICTURE_TIMEOUT = 600          # a picture render that takes longer than this is
 KB_ZOOM = 0.14                 # Ken Burns: a still picture zooms from 1.00x to 1.14x within its cut, so it never sits
 WHITE, BLACK = "&H00FFFFFF&", "&H00101010&"             # hook and captions: white on a black outline, gold accent (BGR)
 BADGE_YELLOW, BADGE_TEXT = "&H0000D4FF&", "&H00141414&"   # category badge: plain solid yellow, near-black text (BGR)
+TV_RANGE = "scale=out_range=tv,"        # a JPEG is full range; an opening still would make the whole file yuvj420p
 MOVIE_HOOK_BOTTOM = 1385                              # the opening title ends here, below the faces
 MOVIE_CAPTION_Y, MOVIE_SOURCE = 1290, (48, 1448)      # movie Shorts: lower-middle captions, source in the corner
 MOVIE_MARK = (36, 96, 150, 0.85)                      # x, y, width, opacity of the channel badge, top left
@@ -337,7 +338,7 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
             made.append(vis)
             args += ["-loop", "1", "-framerate", str(FPS), "-t", f"{n / FPS:.3f}", "-i", vis]
             chains.append(f"[{i}:v]zoompan={move}:d=1:s={W}x{H}:fps={FPS},eq=saturation=1.2:contrast=1.08:brightness=0.02,"
-                           f"setsar=1,format=yuv420p,settb=AVTB[z{i}]")
+                           f"setsar=1,{TV_RANGE if focused else ''}format=yuv420p,settb=AVTB[z{i}]")
         args += ["-i", mp3, "-i", scrim]
         voice_idx, scrim_idx, next_idx = k, k + 1, k + 2
         joins, prev = [], "z0"
