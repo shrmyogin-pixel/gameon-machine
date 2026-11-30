@@ -130,7 +130,12 @@ Movie Shorts only; every gaming rule above is unchanged.
 - Under 58 s (`movie.MAX_SECONDS`), 1080x1920, same encoder, captions and yellow pill (pill words per bucket).
 - Source video audio is always stripped; sound is the voiceover and the credited music bed.
 - At least 10 visuals, every cut 2.5-4 s: muted clips first, stills filling the rest; otherwise the slot is skipped.
-- Channel: CinemaSpark (its own text watermark, `assets/cinemaspark.png`); gaming Shorts keep the Game On mark.
+- Channel: CinemaSpark, `@CinemaSparkTV` (its own text watermark, `assets/cinemaspark.png`; follow line in the
+  description; channel tags first); gaming Shorts keep the Game On mark.
+- Ending (movie only, the one exception to `voice.md`'s closing rule): the writer's closing line, then a fixed spoken
+  follow / subscribe line (`movie_cta.CTA_LINES`, added by code), with an animated Follow + Subscribe pill for the
+  last 2-3.4 s inside y 1150-1350. No captions for that line or under the pill. Gaming Shorts never get a call-to-action.
+- Captions: no fade and no two lines at once.
 - Framing (`movie_frame.py`): full-bleed 9:16, no bars, face or action in the upper middle, slow pan / zoom. Title
   cards, tall posters, interviews and featurettes are rejected. Captions and pill do not move.
 - Films come from the trend radar (`movie_trends.py`): Wikipedia page views, Netflix Top 10, US box office, trade
@@ -141,16 +146,19 @@ Movie Shorts only; every gaming rule above is unchanged.
 - Layout: hook title only while it is spoken (2-4 s), bottom edge y=1385 with no captions under it; captions y=1290; `Source:` bottom-left y=1448; CinemaSpark badge
   top-left; hard cuts; no black frames. Movie clips never take a gaming posting slot by themselves.
 - Hooks: 5-9 words, casual-fan curiosity, twist or reaction in the first 2 s; encyclopedia openings are refused (`movie.DRY`).
-- Footage: official studio / distributor channels in the movie watchlist, or own recordings in `assets/movies/`.
+- Footage: official studio / distributor channels in the movie watchlist, or own recordings in `assets/movies/`. A
+  channel merely named like the film never counts. A film sharing its title ("X (2026 film)") needs pictures that
+  name its year, studio or people.
 - Facts only from RSS articles or English Wikipedia (credited, CC BY-SA). Source check before voiceover.
   critic_consensus needs 10-20 critics named in the source (`min_critics`); audience_split needs a critics' aggregate
   and an audience measure. A slot that cannot meet its rule is skipped, never padded.
 - Each slot follows its own pattern from `data/hook_bank.json` (movie patterns are appended, nothing else is changed);
   no two hooks in a batch open the same way.
-- `voices/my_voice.wav` (not in git) is cloned only when `[movie] voice_clone_command` is set; else edge-tts.
+- `voices/my_voice.wav` (not in git) is cloned only when `[movie] voice_clone_command` is set (`config.toml` points
+  it at the RunPod helper); with no engine or no running Pod, edge-tts at once.
 - Footage and stills never from another entry of the franchise; no stock-agency previews; letterbox bars cropped.
 - RunPod (`pod/README.md`) can make the voiceover and, with `[movie] render_on = "runpod"` (default `"local"`), run the
-  final render with NVENC. No fresh worker heartbeat = local at once. Preparation, QA and review stay on this PC.
+  final render with NVENC (`config.toml` has it on; the code's default stays local). No fresh worker heartbeat = local at once. Preparation, QA and review stay on this PC.
   The helper never creates, starts or stops a Pod.
 - Mature footage (gore / sexual content) is tagged on the dashboard, not skipped. No promo, deals or affiliate links.
   `autopost = false`.

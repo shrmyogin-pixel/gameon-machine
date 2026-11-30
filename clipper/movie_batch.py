@@ -15,7 +15,7 @@ from pathlib import Path
 
 import re
 
-from . import db, hookbank, movie, movie_frame, qa
+from . import db, hookbank, movie, movie_cta, movie_frame, qa
 from .config import PROJECT_ROOT, Config, expand_path
 from .movie import MAX_SECONDS, Draft, MovieError
 
@@ -29,7 +29,9 @@ STILL_SUFFIXES = ("movie still", "film scene", "official still", "production sti
                   "widescreen still", "movie still HD")
 # not a picture from the film: artwork with text, merchandise, video thumbnails
 NOT_A_STILL = re.compile(r"\b(poster|wallpaper|logo|title card|thumbnail|fan ?art|blu-?ray|dvd|cover|interview|premiere|"
-                         r"red carpet|trailer thumbnail|merch|ebay|etsy|redbubble|posterazzi|pinterest)\b", re.I)
+                         r"red carpet|trailer thumbnail|merch|ebay|etsy|redbubble|posterazzi|pinterest|cinemacon|d23|"
+                         r"comic[- ]?con|presentation|panel|on stage|convention|attends|photocall|gala|"
+                         r"title treatment)\b", re.I)
 NOT_FOOTAGE = re.compile(r"\b(interview|featurette|behind the scenes|bts|making of|red carpet|premiere|junket|q ?& ?a|"
                          r"tv spot compilation)\b", re.I)
 
@@ -76,6 +78,35 @@ def unwanted_for(wl: dict, draft: Draft, film: str):
     year = draft.year if film == draft.films[0] else ""
     avoid = wl["settings"].get("not_footage", {}).get(film, [])
     return lambda title: other_film(film, title, year, avoid)
+
+
+# capitalised words of a film's opening sentences that would fit any film
+COMMON = {"American", "British", "Indian", "Korean", "Japanese", "French", "Pictures", "Studios", "Animation", "Films",
+          "Productions", "Entertainment", "Released", "English", "United", "States", "Kingdom", "Directed", "Written",
+          "Produced", "Starring", "Based", "Their", "Company", "January", "February", "March", "April", "August",
+          "September", "October", "November", "December"}
+
+
+def namesake_year(draft: Draft, film: str) -> str:
+    """The year when Wikipedia files this film as "<title> (2026 film)", i.e. other films have the same title."""
+    from urllib.parse import unquote
+    main = draft.sources[0]
+    if film != draft.films[0] or not main.film:
+        return ""
+    found = re.search(r"\((\d{4}) film\)", unquote(main.link).replace("_", " "))
+    return found[1] if found else ""
+
+
+def not_this_one(draft: Draft, film: str):
+    """A test for pictures that may show a namesake: nothing names this film's year, studio or people."""
+    year = namesake_year(draft, film)
+    if not year:
+        return lambda text: False
+    title = set(re.findall(r"\w+", film.lower()))
+    names = {w for w in re.findall(r"\b[A-Z][a-z]{4,}\b", draft.sources[0].text[:900])
+             if w not in COMMON and w.lower() not in title}
+    mark = re.compile(r"(?<![0-9a-z])(?:" + "|".join([year, *sorted(names)]) + r")(?![0-9a-z])", re.I)
+    return lambda text: not mark.search(re.sub(r"/uploads/\d{4}/", "/", text))      # an upload date says nothing
 
 
 def either(*tests):
@@ -141,10 +172,12 @@ def collect_stills(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int,
         if want <= 0:
             break
         known = imagesearch.hashes_of([v["file"] for v in out])
-        extra = imagesearch.fetch_topic_images(film, folder, cfg.data_dir / "image_cache" / "movies", want, known,
-                                               100 + len(out), timeout, suffixes=STILL_SUFFIXES, max_downloads=need * 3,
-                                              unwanted=either(unwanted_for(wl, draft, film), NOT_A_STILL.search),
-                                              accept=usable)
+        year = namesake_year(draft, film)                      # searched and cached apart from the older namesake
+        extra = imagesearch.fetch_topic_images(
+            film, folder, cfg.data_dir / "image_cache" / f"movies{year}", want, known, 100 + len(out), timeout,
+            suffixes=tuple(f"{year} {s}" for s in STILL_SUFFIXES) if year else STILL_SUFFIXES, max_downloads=need * 3,
+            unwanted=either(unwanted_for(wl, draft, film), NOT_A_STILL.search, not_this_one(draft, film)),
+            accept=usable)
         out += [{**f, "kind": "topic"} for f in extra]
     if len(out) < need:
         out += [f for f in clip_frames(clips, folder, [v["file"] for v in out], need - len(out)) if usable(f["file"])]
@@ -208,6 +241,9 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
                 "hook_seconds": hook_seconds(words), "watermark": movie_frame.channel_mark(
                     expand_path(str(movie.settings(cfg)["watermark_file"])), str(movie.settings(cfg)["channel_name"])),
                 "crops": {str(c["file"]): movie_frame.clip_filter(c["file"]) for c in shown_clips}}
+        channel = movie.settings(cfg)
+        if "cinemaspark" in draft.script.lower():              # a script queued before the call-to-action has no pill
+            info["cta"] = {"from": movie_cta.starts_at(words, total), "handle": channel["channel_handle"]}
         if movie.settings(cfg)["render_on"] == "runpod":
             from . import runpod_helper
             info["remote_render"] = runpod_helper.render
@@ -219,7 +255,7 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
         credited = shown_clips + [c for c in clips[n_clips:] if c["url"] in urls]
         credit = movie.credit_line(draft, list(dict.fromkeys(c["credit"] for c in credited)))
         music = render.get("music")
-        lines = [draft.description]
+        lines = [draft.description, movie.follow_line(cfg)]
         if draft.bucket == "ending_explained":
             lines.append("Contains spoilers.")
         if any(s.film for s in draft.sources):
@@ -234,7 +270,8 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
             "start": 0.0, "end": round(dur, 2), "title": draft.title, "hook": draft.hook.upper(), "meme_caption": [],
             "tags": draft.tags, "hashtags": draft.hashtags, "description": draft.description,
             "description_full": "\n".join([*lines, credit]), "credit_line": credit,
-            "movie": {"bucket": draft.bucket, "films": draft.films, "headline": main.title, "script": draft.script,
+            "movie": {"channel": channel["channel_name"], "handle": channel["channel_handle"], "cta": info.get("cta"),
+                      "bucket": draft.bucket, "films": draft.films, "headline": main.title, "script": draft.script,
                       "voice": data["voice"], "critics": draft.critics, "mature": draft.mature,
                       "signals": draft.signals, "pre_score": draft.pre_score, "ai_score": draft.score,
                       "sources": [{"outlet": s.outlet, "url": s.link} for s in draft.sources]},

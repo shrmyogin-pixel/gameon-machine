@@ -2,10 +2,10 @@
 
 Scripts, footage, QA and the review dashboard stay on this PC. A Pod can do two things:
 
-| What | Switch on in `config.toml` under `[movie]` | Without a running worker |
+| What | Setting in `config.toml` under `[movie]` (both are on) | Without a running worker |
 |---|---|---|
-| Cloned voiceover | the `voice_clone_command` line below | edge-tts, at once |
-| Final render (NVENC) | `render_on = "runpod"` (default `"local"`) | this PC's `h264_qsv`, at once |
+| Cloned voiceover | the `voice_clone_command` line below (`[]` = off) | edge-tts, at once |
+| Final render (NVENC) | `render_on = "runpod"` (`"local"` = off) | this PC's `h264_qsv`, at once |
 
 ## One-time setup
 1. In the RunPod console: an API key, a network volume (billed while it exists) and an **S3 API key**.
@@ -18,12 +18,12 @@ Scripts, footage, QA and the review dashboard stay on this PC. A Pod can do two 
        RUNPOD_DATACENTER=EU-RO-1
 
 3. `.venv\Scripts\python.exe -m clipper runpod check` must show both connections.
-4. `.venv\Scripts\python.exe -m clipper runpod push-worker` (again after any change to `pod/voice_worker.py`).
-5. For the cloned voice:
+4. `.venv\Scripts\python.exe -m clipper runpod push-worker` (again after any change in `pod/`).
+5. For the cloned voice (already set):
 
        voice_clone_command = ['.venv\Scripts\python.exe', "-m", "clipper", "runpod", "voice", "--ref", "{ref}", "--text-file", "{text_file}", "--out", "{out}"]
 
-6. For rendering on the Pod:
+6. For rendering on the Pod (already set):
 
        render_on = "runpod"
 
@@ -32,11 +32,10 @@ Scripts, footage, QA and the review dashboard stay on this PC. A Pod can do two 
    `/workspace`. It is billed while it runs.
 2. In the Pod's terminal:
 
-       apt-get update && apt-get install -y ffmpeg
-       pip install chatterbox-tts
-       python3 /workspace/movie-voice/voice_worker.py
+       bash /workspace/movie-voice/start_worker.sh
 
-   Skip the `pip` line if you only want rendering. The worker must print `NVENC yes`. If it prints `NVENC NO`, set the
+   It installs FFmpeg, puts `chatterbox-tts` and its model on the volume (first start only) and runs the worker; add
+   `--no-voice` if you only want rendering. The worker must print `NVENC yes` and, for your voice, `voice cloning yes`. If it prints `NVENC NO`, set the
    Pod's environment variable `NVIDIA_DRIVER_CAPABILITIES=all` or pick another template; the PC keeps rendering locally.
 3. On the PC: `.venv\Scripts\python.exe -m clipper runpod check` shows `Pod worker: running`, then `movie.bat`.
 4. **Stop the Pod** in the console. The worker exiting (after 20 idle minutes) does not stop billing.

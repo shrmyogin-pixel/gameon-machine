@@ -281,7 +281,7 @@ def word_lines(words: list, start: float, end: float, per: int = 3) -> list[list
 
 
 def pop_caption_events(words: list, start: float, end: float, lang: str = "en", y: int = CAPTION_Y, per: int = 3,
-                       layer: int = 1, size: int | None = None, style: str = "Cap") -> list[str]:
+                       layer: int = 1, size: int | None = None, style: str = "Cap", solid: bool = False) -> list[str]:
     """ASS Dialogue lines: for every spoken word one event that shows its whole line with THAT word in golden yellow
     (bright green for numbers / trigger words) and a quick pop (80% -> 118% -> 100%); the line fades in on its first word.
     Centred on y (default 1180); a two-line caption of this font size is kept above the y=1450 safe-zone limit.
@@ -290,6 +290,12 @@ def pop_caption_events(words: list, start: float, end: float, lang: str = "en", 
     if y + size * CAP_LINE_H * 1.1 > SAFE_BOTTOM:
         y = int(SAFE_BOTTOM - size * CAP_LINE_H * 1.1)
     horizon = end - start
+    if solid:                          # movie Shorts: word starts only move forward, so no two lines share a moment
+        forward, last = [], start - 0.08
+        for a, b, w in words:
+            last = max(a, last + 0.08)
+            forward.append((last, max(b, last), w))
+        words = forward
     lines = word_lines(words, start, end, per)
     events = []
     for li, line in enumerate(lines):
@@ -311,7 +317,13 @@ def pop_caption_events(words: list, start: float, end: float, lang: str = "en", 
                                  % (hl, t, CAP_WHITE))
                 else:
                     parts.append(t)
-            fad = "\\fad(60,0)" if wi == 0 else ""
+            fad = "\\fad(60,0)" if wi == 0 and not solid else ""
+            if solid:                                          # ends exactly where the next one begins, at the latest
+                after = (line[wi + 1][0] if wi + 1 < len(line) else
+                         lines[li + 1][0][0] if li + 1 < len(lines) else horizon)
+                t1 = min(t1, after, horizon)
+                if t1 - t0 < 0.01:
+                    continue
             events.append(f"Dialogue: {layer},{_ass_time(t0)},{_ass_time(t1)},{style},,0,0,0,,"
                           f"{{\\an5\\pos({W // 2},{y}){fad}}}{' '.join(parts)}")
     return events

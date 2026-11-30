@@ -17,6 +17,7 @@ import logging
 import math
 from pathlib import Path
 
+from . import movie_cta
 from .buckets import badge_label
 from .config import Config
 from .hookscore import words_of
@@ -71,6 +72,8 @@ def build_news_ass(info: dict, words: list, dur: float) -> str:
     kicker = info.get("badge") or badge_label(info.get("bucket", ""), info.get("kind", "news"), subject)
     source = _ass_text(mask(f"Source: {info['outlet']}"))
     total = dur + TAIL_SECONDS
+    cta_style = (f"Style: Cta,{f['head']},46,{WHITE},&H000000FF,{BLACK},&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n"
+                 if info.get("layout") == "movie" and info.get("cta") else "")
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -84,7 +87,7 @@ Style: Hook,{f['Hook']},{hook_size},{WHITE},&H000000FF,{BLACK},&H00000000,0,0,0,
 Style: Cap,{f['Cap']},{f['cap_size']},{WHITE},&H000000FF,{BLACK},&H00000000,0,0,0,0,100,100,1,0,1,9,6,5,90,90,0,1
 Style: Kicker,{f['head']},46,{BADGE_TEXT},&H000000FF,{BADGE_YELLOW},{BADGE_YELLOW},0,0,0,0,100,100,3,0,3,14,0,8,90,90,0,1
 Style: Src,{f['head']},34,&H00F0F0F0,&H000000FF,{BLACK},&H96000000,0,0,0,0,100,100,0,0,1,5,3,8,90,90,0,1
-
+{cta_style}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
@@ -98,10 +101,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if movie:                                              # the title says those words: no captions under it
         shown_from = float(info.get("hook_seconds") or 0)
         words = [w for w in words if w[0] >= shown_from - 0.25]
+    cta = info.get("cta") if movie else None               # {"from": seconds, "handle": "@..."}: the ending pill
+    captions_end = dur + 0.05
+    if cta:                                                # the pill takes the captions' place: nothing overlaps it
+        said = movie_cta.spoken_at(words)                  # the spoken line itself is never captioned
+        captions_end = float(cta["from"]) if said is None else min(float(cta["from"]), said)
+        words = [w for w in words if w[0] < captions_end - 0.05]
     lines = [headline.replace(f",{t1},Hook,", f",{hook_end},Hook,", 1),
              ev(3, "Kicker", W // 2, KICKER_Y, pop_tags(240, 60, 110), kicker),
              ev(0, "Src", MOVIE_SOURCE[0], MOVIE_SOURCE[1], "", source, an=1) if movie else ev(0, "Src", W // 2, 1330, "", source)]
-    lines += pop_caption_events(words, 0.0, dur + 0.05, lang, y=MOVIE_CAPTION_Y if movie else CAPTION_Y, size=f["cap_size"])
+    lines += pop_caption_events(words, 0.0, captions_end, lang, y=MOVIE_CAPTION_Y if movie else CAPTION_Y, size=f["cap_size"],
+                                solid=movie)
+    if cta:
+        lines += movie_cta.events(float(cta["from"]), total, _ass_text(cta["handle"]), f["head"])
     return header + "\n".join(lines) + "\n"
 
 

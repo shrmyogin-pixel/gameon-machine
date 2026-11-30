@@ -85,7 +85,11 @@ def netflix_films(text: str) -> dict[str, int]:
 def box_office_films(year: int) -> list[str]:
     """The last weekend number-one films, newest last."""
     data = _wiki({"action": "parse", "prop": "wikitext", "page": f"List_of_{year}_box_office_number-one_films_in_the_United_States"})
-    found = re.findall(r"''\[\[([^\]|]+)(?:\|[^\]]*)?\]\]''", data["parse"]["wikitext"]["*"])
+    # the film column of the first (weekly) table only: it comes before the gross, while the notes after it name
+    # records held by older films, and the later tables list the year's biggest films
+    weekly = data["parse"]["wikitext"]["*"].split("{|", 1)[-1].split("\n|}", 1)[0]
+    found = [name for row in weekly.split("|-")
+             for name in re.findall(r"''\[\[([^\]|]+)(?:\|[^\]]*)?\]\]''", row.split("$", 1)[0])]
     return list(dict.fromkeys(found))[-4:]
 
 

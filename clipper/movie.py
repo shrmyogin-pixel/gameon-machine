@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import db, factcheck, hookbank, movie_trends, newsimage, promo, watchlist
+from . import db, movie_cta, factcheck, hookbank, movie_trends, newsimage, promo, watchlist
 from .config import PROJECT_ROOT, Config, expand_path
 from .hookscore import banned_in, closer_banned, names_subject, opener_of, rank_hooks, words_of
 from .lifecycle import clean_link, story_keys
@@ -114,7 +114,9 @@ def load_watchlist(path: Path | None = None) -> dict:
 
 def settings(cfg: Config) -> dict:
     return {"voice_ref": "voices/my_voice.wav", "voice_clone_command": [], "voice_clone_timeout": 900,
-            "script_min_words": 105, "script_max_words": 135, "render_on": "local", "channel_name": "CinemaSpark", "watermark_file": "assets/cinemaspark.png", **cfg.raw.get("movie", {})}
+            "script_min_words": 98, "script_max_words": 127, "render_on": "local", "channel_name": "CinemaSpark",
+            "channel_handle": "@CinemaSparkTV", "cta_lines": list(movie_cta.CTA_LINES),
+            "watermark_file": "assets/cinemaspark.png", **cfg.raw.get("movie", {})}
 
 
 def plan_slots(buckets: list[dict], count: int, only: list[str] | None = None) -> list[dict]:
@@ -421,7 +423,7 @@ OPENING 2 SECONDS (this decides whether people stay)
 RULES
 - Use ONLY facts in the source rows. Never add a name, date, number, score or quote from memory. Say "reportedly" or "rumour" for anything unconfirmed. Do not repeat five or more words in a row from a source headline.
 - Never gambling, hate, harassment, anything about minors in an unsafe way, graphic description of violence, a real person's private life, adverts, deals or affiliate links. Reply with skip if the story is one of these.
-- script_body is the spoken text AFTER the hook, {bmin}-{bmax} words, plain text, no emoji, no profanity. The first sentence adds a NEW fact. The last sentence is a closing line of at most 12 words: a twist, a debate question or a loop line.
+- script_body is the spoken text AFTER the hook, {bmin}-{bmax} words, plain text, no emoji, no profanity. The first sentence adds a NEW fact. The last sentence is a closing line of at most 12 words: a twist, a debate question or a loop line. Never ask viewers to follow, like or subscribe: the channel's own call-to-action is added after your closing line.
 - hooks: exactly 5 different hooks of 5-9 words (spoken in the first 2 seconds). The FIRST one takes the angle and shape of this pattern, not its exact words, with the placeholders filled from the source: "{pattern}". Set hook_pattern to "{pattern_id}". Name the film in the hook.
 - Do not open any hook with these words, already used in this batch: {openers}
 - films: the film title(s) the Short is about, exactly as written in the source (used to find footage). Main film first.
@@ -522,6 +524,18 @@ def fact_problems(bucket: str, draft: Draft, data: dict, min_critics: int) -> li
     return problems
 
 
+def branded(items: list[str], own: list[str]) -> list[str]:
+    """The channel's tags first, once each."""
+    have = {x.lower() for x in own}
+    return [*own, *(x for x in items if x.lower() not in have)]
+
+
+def follow_line(cfg: Config) -> str:
+    """The description's channel line."""
+    s = settings(cfg)
+    return f"Follow and subscribe to {s['channel_name']} ({s['channel_handle']}) for more movie stories."
+
+
 def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pattern: dict, openers: list[str]) -> Draft | None:
     """Strict checks on the writer's reply. None = it chose to skip. Raises MovieError with what to fix."""
     start, end = reply.find("{"), reply.rfind("}")
@@ -564,6 +578,8 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
         raise MovieError("name the film in the hook or in the first sentence")
     if bad := banned_in(body) + closer_banned(body):
         raise MovieError("banned filler or generic outro: " + ", ".join(bad))
+    if re.search(r"\bsubscri|\bfollow (and|for|us|me|the channel|cinema)", body, re.I):
+        raise MovieError("do not write a follow / subscribe line; it is added automatically")
     if len(words_of(re.split(r"(?<=[.!?])\s+", body.strip())[-1])) > 14:
         raise MovieError("the closing line must be at most 12 words")
     words = chosen.words + len(body.split())
@@ -577,11 +593,17 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
     reasons = [str(d.get("mature_reason") or "")] if d.get("mature") is True else []
     reasons += sorted({m.group(0).lower() for m in MATURE.finditer(" ".join(x.text for x in used))})
     script = chosen.hook if chosen.hook[-1] in ".!?" else chosen.hook + "."
+    body = body.strip()
+    if body[-1] not in ".!?\"'":
+        body += "."
+    cta = movie_cta.line_for(chosen.hook, s["cta_lines"])
     description = _text(d, "description", 5, 90).splitlines()[0]
     draft = Draft(bucket=name, badge=bucket["badge"], sources=used, films=films, hook=chosen.hook,
-                  hook_pattern=pattern["id"], script=f"{script} {body}", headline=_text(d, "headline", 8, 70),
-                  title=_text(d, "title", 10, 60), description=description, tags=_list(d, "tags", 8, 15),
-                  hashtags=["#" + h.lstrip("#").replace(" ", "") for h in _list(d, "hashtags", 0, 8)],
+                  hook_pattern=pattern["id"], script=f"{script} {body} {cta}", headline=_text(d, "headline", 8, 70),
+                  title=_text(d, "title", 10, 60), description=description,
+                  tags=branded(_list(d, "tags", 8, 15), [s["channel_name"], s["channel_handle"].lstrip("@")]),
+                  hashtags=branded(["#" + h.lstrip("#").replace(" ", "") for h in _list(d, "hashtags", 0, 8)],
+                                   ["#" + s["channel_name"].replace(" ", "")]),
                   sensitive=d.get("sensitive") is True, sensitive_reason=mask(str(d.get("sensitive_reason") or "")),
                   mature=mask("; ".join(r for r in dict.fromkeys(reasons) if r) or ("flagged by the writer" if d.get("mature") is True else "")),
                   critics=d.get("critics") if isinstance(d.get("critics"), list) else [], year=release_year(used[0]),

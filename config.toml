@@ -89,15 +89,16 @@ voice_ref = "voices/my_voice.wav"    # your voice sample (kept out of git)
 # Voice cloning runs only if you set a program here; {ref}, {text_file} and {out} (a .wav) are filled in. [] = edge-tts.
 # Example: voice_clone_command = ['C:\voice\clone.exe', "--ref", "{ref}", "--text-file", "{text_file}", "--out", "{out}"]
 # RunPod GPU cloning: see pod/README.md for the line to put here.
-voice_clone_command = []
+voice_clone_command = ['.venv\Scripts\python.exe', "-m", "clipper", "runpod", "voice", "--ref", "{ref}", "--text-file", "{text_file}", "--out", "{out}"]
 voice_clone_timeout = 900
 # Where the final movie render runs: "local" (this PC, h264_qsv) or "runpod" (NVENC on your Pod while
 # pod/voice_worker.py is running there, otherwise this PC at once). One render at a time either way.
-render_on = "local"
+render_on = "runpod"
 channel_name = "CinemaSpark"
+channel_handle = "@CinemaSparkTV"
 watermark_file = "assets/cinemaspark.png"     # drawn automatically; replace it with your own transparent logo
-script_min_words = 105               # about 40-52 seconds spoken; a movie Short is always under 58 seconds
-script_max_words = 135
+script_min_words = 98                # hook + script, before the 7-9 word follow / subscribe line is added;
+script_max_words = 127               # a movie Short is always under 58 seconds
 
 # ---- Breaking News Engine: python -m clipper news (feeds come from the [[feeds]] list below) ----
 [news]

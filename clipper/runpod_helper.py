@@ -38,6 +38,7 @@ NAMES = ("RUNPOD_API_KEY", "RUNPOD_S3_ACCESS_KEY", "RUNPOD_S3_SECRET_KEY", "RUNP
 STORAGE = NAMES[1:]
 ROOT = "movie-voice"                     # the only folder on the volume this helper touches
 WORKER = PROJECT_ROOT / "pod" / "voice_worker.py"
+STARTER = PROJECT_ROOT / "pod" / "start_worker.sh"
 POLL_SECONDS = 10
 BEAT_FRESH = 120                         # a heartbeat older than this means no worker
 BEAT_LOST = 180                          # while waiting for a render
@@ -152,8 +153,12 @@ def check() -> int:
 
 def push_worker() -> int:
     v = values()
-    rclone(["copyto", WORKER, remote(v, WORKER.name)], v)
-    print(f"Copied {WORKER.name} to the volume. On the Pod: python3 /workspace/{ROOT}/{WORKER.name}")
+    with tempfile.TemporaryDirectory() as tmp:
+        starter = Path(tmp) / STARTER.name                      # bash cannot run Windows line endings
+        starter.write_bytes(STARTER.read_bytes().replace(bytes([13, 10]), bytes([10])))
+        for source in (WORKER, starter):
+            rclone(["copyto", source, remote(v, source.name)], v)
+    print(f"Copied {WORKER.name} and {STARTER.name} to the volume. On the Pod: bash /workspace/{ROOT}/{STARTER.name}")
     return 0
 
 

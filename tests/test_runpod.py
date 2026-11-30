@@ -97,11 +97,12 @@ class NoPod(unittest.TestCase):
                     rp.clone(Path(tmp) / "v.wav", Path(tmp) / "s.txt", Path(tmp) / "o.wav")
             self.assertEqual(calls, ["cat", "cat"])
 
-    def test_rendering_stays_local_by_default(self):
+    def test_the_pod_is_opt_in_in_code_and_switched_on_in_config(self):
         from clipper import movie
         from clipper.config import load_config
         cfg = load_config()
-        self.assertEqual(cfg.raw["movie"]["render_on"], "local")
+        self.assertEqual(cfg.raw["movie"]["render_on"], "runpod")          # no running Pod = this PC at once
+        self.assertEqual(cfg.raw["movie"]["voice_clone_command"][1:5], ["-m", "clipper", "runpod", "voice"])
         cfg.raw["movie"] = {}
         self.assertEqual(movie.settings(cfg)["render_on"], "local")
         self.assertEqual(cfg.render["max_renders"], 1)

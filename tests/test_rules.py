@@ -23,6 +23,21 @@ class LockedPipelineRules(unittest.TestCase):
         self.assertEqual([b["name"] for b in wl["buckets"]], list(movie.BUCKET_NAMES))
         self.assertGreaterEqual(wl["settings"]["min_critics"], 10)
 
+    def test_only_movie_shorts_end_with_a_call_to_action(self):
+        from clipper import movie, movie_cta
+        from clipper.hookscore import closer_banned
+        channel = movie.settings(load_config())
+        self.assertEqual((channel["channel_name"], channel["channel_handle"]), ("CinemaSpark", "@CinemaSparkTV"))
+        for line in channel["cta_lines"]:
+            self.assertRegex(line, r"^Follow and subscribe to CinemaSpark\b")
+            self.assertLessEqual(len(line.split()), 9)
+        self.assertTrue(closer_banned("It ends there. Follow for more."))                     # gaming rule unchanged
+        gaming = {"hook": "Free game today", "outlet": "IGN", "badge": "FREE GAME"}
+        from clipper.news_render import build_news_ass
+        ass = build_news_ass(gaming, [[0.0, 0.4, "Free"]], 30.0)
+        self.assertNotIn("SUBSCRIBE", ass)
+        self.assertNotIn("Cta", ass)
+
     def test_video_comes_from_official_publishers_only(self):
         from clipper import videosearch as v
         cfg = load_config()

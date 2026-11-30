@@ -134,7 +134,8 @@ def is_official(entry: dict, topic: str, official: set, kind: str = "") -> bool:
     if channel_key(channel) in official:
         return True
     game = _name(topic)
-    return kind != "creator" and _name(channel) in (game, f"{game} official")
+    # nor for a film: a channel named like the title is usually something else ("Heartland" the TV series)
+    return kind not in ("creator", "movie") and _name(channel) in (game, f"{game} official")
 
 
 def official_names(cfg, topic: str, timeout: float) -> set:

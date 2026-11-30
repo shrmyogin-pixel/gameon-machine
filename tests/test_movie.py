@@ -13,6 +13,8 @@ from unittest import mock
 from clipper import db, hookbank, movie, movie_batch, movie_frame, movie_trends, videosearch
 from clipper.cli import main
 from clipper.config import PROJECT_ROOT, load_config
+from clipper import movie_cta
+from clipper.news_render import build_news_ass
 
 FAKE_CLI = '''import ctypes, json, os, sys, time
 def log(line):
@@ -387,6 +389,41 @@ class Radar(unittest.TestCase):
         self.assertTrue(movie.trending_articles(wl, bucket, {"films": []}, self.NOW))
 
 
+class BoxOffice(unittest.TestCase):
+    def test_films_named_only_in_the_notes_are_not_number_ones(self):
+        table = "\n".join(["{| class=wikitable", "|-", "| 1 || Jan 4 || ''[[New Film]]'' || $4 || beat ''[[Cars (film)|Cars]]''",
+                           "|-", "| 2 || Jan 11 || $2 || passed ''[[Barbie (film)|Barbie]]''", "|}",
+                           "{| class=wikitable", "|-", "| G || ''[[Cars (film)|Cars]]'' (re-release)", "|}"])
+        with mock.patch.object(movie_trends, "_wiki", return_value={"parse": {"wikitext": {"*": table}}}):
+            self.assertEqual(movie_trends.box_office_films(2026), ["New Film"])
+
+
+class Namesakes(unittest.TestCase):
+    def test_a_picture_of_an_older_film_with_the_same_title_is_refused(self):
+        lead = "Hexed is a 2026 American animated film produced by Walt Disney Animation Studios, starring Hailee Steinfeld."
+        source = movie.Source(1, "Wikipedia", "Hexed", "https://en.wikipedia.org/wiki/Hexed_%282026_film%29", lead, None, "Hexed")
+        draft = draft_for("micro_essay", films=["Hexed"], sources=[source])
+        refused = movie_batch.not_this_one(draft, "Hexed")
+        self.assertTrue(refused("Hexed movie still https://example.com/hexed-arye-gross.jpg"))
+        self.assertTrue(refused("Hexed film scene https://example.com/uploads/2026/04/hexed.jpg"))
+        for title in ("Hexed (2026) first look", "Disney's Hexed still", "Steinfeld voices Billie in Hexed"):
+            self.assertFalse(refused(title), title)
+        plain = movie.Source(1, "Wikipedia", "Dunkirk", "https://en.wikipedia.org/wiki/Dunkirk_film", lead, None, "Dunkirk")
+        self.assertFalse(movie_batch.not_this_one(draft_for("micro_essay", films=["Dunkirk"], sources=[plain]), "Dunkirk")("x"))
+
+    def test_stage_and_red_carpet_photos_are_not_stills(self):
+        for title in ("Disney CinemaCon presentation", "cast attends the gala", "D23 panel"):
+            self.assertTrue(movie_batch.NOT_A_STILL.search(title), title)
+
+
+class OfficialFootage(unittest.TestCase):
+    def test_a_channel_named_like_the_film_is_not_a_studio(self):
+        studios = {videosearch.channel_key("Netflix")}
+        self.assertFalse(videosearch.is_official({"channel": "Heartland"}, "Heartland", studios, "movie"))
+        self.assertTrue(videosearch.is_official({"channel": "Netflix"}, "Heartland", studios, "movie"))
+        self.assertTrue(videosearch.is_official({"channel": "Tin Coffins"}, "Tin Coffins", set()))     # games unchanged
+
+
 class Duplicates(unittest.TestCase):
     PAST = [{"film": "Dunkirk (2017 film)", "angle": "micro_essay", "url": "https://en.wikipedia.org/wiki/Dunkirk",
              "hook": "You watched Dunkirk and never noticed this sound trick"},
@@ -430,6 +467,59 @@ class MovieLayout(unittest.TestCase):
         from clipper import routing
         clip = {"id": 1, "platform": "movie", "moment_kind": "movie", "ai_score": 10, "sensitive": False}
         self.assertNotEqual(routing.plan(load_config(), [clip])[1]["platform"], "youtube")
+
+
+class Ending(unittest.TestCase):
+    @staticmethod
+    def spans(ass, style):
+        def seconds(t):
+            h, m, s = t.split(":")
+            return int(h) * 3600 + int(m) * 60 + float(s)
+        rows = [line.split(",") for line in ass.splitlines() if line.startswith("Dialogue:")]
+        return [(seconds(r[1]), seconds(r[2])) for r in rows if r[3] == style]
+
+    def test_the_pill_appears_with_the_spoken_line_in_the_last_seconds(self):
+        words = [[30.0, 30.4, "end."], [33.4, 33.7, "Follow"], [33.8, 36.0, "CinemaSpark."]]
+        self.assertEqual(movie_cta.starts_at(words, 36.3), 33.4)
+        self.assertEqual(movie_cta.starts_at([[20.0, 20.2, "Follow"]], 36.3), 32.9)     # never earlier than 3.4 s
+        self.assertEqual(movie_cta.starts_at([], 36.3), 33.3)
+        for line in movie_cta.CTA_LINES:
+            self.assertLessEqual(len(line.split()), 7, line)
+
+    def test_the_spoken_line_is_not_captioned_before_the_pill(self):
+        info = {"hook": "x", "outlet": "Wikipedia", "layout": "movie", "hook_seconds": 0.5,
+                "cta": {"from": 7.0, "handle": "@CinemaSparkTV"}}
+        ass = build_news_ass(info, [[1.0, 1.4, "Why?"], [6.5, 6.9, "Follow"], [7.1, 7.4, "and"]], 10.0)
+        self.assertNotIn("FOLLOW{", ass.replace("FOLLOW + SUBSCRIBE", ""))
+        self.assertLessEqual(max(end for _, end in self.spans(ass, "Cap")), 6.5)
+
+    def test_captions_never_overlap_each_other_or_the_pill(self):
+        words = [[2.6, 3.0, "With"], [3.0, 3.4, "little"], [3.4, 4.6, "dialogue,"], [4.0, 4.2, "the."],
+                 [3.9, 4.4, "sound"], [4.5, 5.0, "carries."], [7.0, 7.3, "Follow"], [7.4, 8.0, "CinemaSpark."]]
+        info = {"hook": "Why does it tick?", "outlet": "Wikipedia", "badge": "FILM CRAFT", "layout": "movie",
+                "hook_seconds": 2.5, "cta": {"from": 7.0, "handle": "@CinemaSparkTV"}}
+        ass = build_news_ass(info, words, 9.7)
+        spans = sorted(self.spans(ass, "Cap"))
+        self.assertTrue(spans)
+        for (_, end), (start, _) in zip(spans, spans[1:]):
+            self.assertLessEqual(end, start)
+        self.assertLessEqual(max(end for _, end in spans), 7.0)
+        self.assertNotIn("\\fad(60,0)", ass)                                  # no half-faded lines
+        self.assertIn("FOLLOW + SUBSCRIBE", ass)
+        self.assertIn("@CinemaSparkTV", ass)
+        self.assertEqual(min(a for a, _ in self.spans(ass, "Cta")), 7.0)
+
+    def test_the_pill_stays_in_the_lower_middle(self):
+        import re
+        text = "\n".join(movie_cta.events(33.4, 36.3, "@CinemaSparkTV", "Arial"))
+        for x, y in re.findall(r"\\pos\((\d+),(\d+)\)", text):
+            self.assertTrue(150 <= int(x) <= 930 and 1150 <= int(y) <= 1350, (x, y))
+        self.assertTrue(540 + movie_cta.PILL_W / 2 <= 960)                      # clear of the right-hand buttons
+        self.assertTrue(movie_cta.PILL_Y - movie_cta.PILL_H / 2 >= 1150)
+
+    def test_gaming_captions_are_unchanged(self):
+        ass = build_news_ass({"hook": "Free game", "outlet": "IGN"}, [[0.0, 0.4, "Free"]], 30.0)
+        self.assertIn("\\fad(60,0)", ass)
 
 
 def draft_for(bucket, **over):
@@ -480,6 +570,24 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(draft.films, [film])
         with self.assertRaisesRegex(movie.MovieError, "already used"):
             movie.validate(cfg, wl, {"name": "micro_essay", "badge": "X"}, [source], reply, {"id": "p"}, ["why does"])
+
+    def test_the_script_ends_with_the_channel_call_to_action(self):
+        cfg, wl = load_config(), movie.load_watchlist()
+        source = movie.Source(1, "Wikipedia", "Quiet River", "https://en.wikipedia.org/wiki/x", "Quiet River lighting.", None,
+                              "Quiet River")
+        body = " ".join(["The crew planned every light with care and patience."] * 11) + " Would you notice it?"
+        data = {"films": ["Quiet River"], "hooks": ["Did Quiet River's lighting fool you?"] * 5, "hook_pattern": "p",
+                "script_body": body, "headline": "Quiet River lighting", "title": "Quiet River lighting explained",
+                "description": "Lighting.", "tags": ["a"] * 8, "hashtags": ["#Film"], "technique": "lighting", "score": 6}
+        bucket = {"name": "micro_essay", "badge": "X"}
+        draft = movie.validate(cfg, wl, bucket, [source], json.dumps(data), {"id": "p"}, [])
+        self.assertRegex(draft.script, r"Would you notice it\? Follow and subscribe to CinemaSpark[^.]*\.$")
+        self.assertEqual(draft.tags[:2], ["CinemaSpark", "CinemaSparkTV"])
+        self.assertEqual(draft.hashtags, ["#CinemaSpark", "#Film"])
+        self.assertIn("@CinemaSparkTV", movie.follow_line(cfg))
+        data["script_body"] = body + " Subscribe now."
+        with self.assertRaises(movie.MovieError):
+            movie.validate(cfg, wl, bucket, [source], json.dumps(data), {"id": "p"}, [])
 
     def test_a_possessive_still_names_the_film(self):
         cfg, wl = load_config(), movie.load_watchlist()
