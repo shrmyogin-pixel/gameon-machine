@@ -15,7 +15,7 @@ from pathlib import Path
 
 import re
 
-from . import db, hookbank, movie, movie_cta, movie_frame, qa
+from . import db, hookbank, movie, movie_cta, movie_frame, movie_vet, qa
 from .config import PROJECT_ROOT, Config, expand_path
 from .movie import MAX_SECONDS, Draft, MovieError
 
@@ -33,7 +33,9 @@ NOT_A_STILL = re.compile(r"\b(poster|wallpaper|logo|title card|thumbnail|fan ?ar
                          r"comic[- ]?con|presentation|panel|on stage|convention|attends|photocall|gala|"
                          r"title treatment)\b", re.I)
 NOT_FOOTAGE = re.compile(r"\b(interview|featurette|behind the scenes|bts|making of|red carpet|premiere|junket|q ?& ?a|"
-                         r"tv spot compilation)\b", re.I)
+                         r"tv spot compilation|season \d+|episodes?|s\d+ ?e\d+|full movie|watch free)\b", re.I)
+SPARE = 6                      # extra candidates collected, so the frame check can refuse some
+PLATFORM_WORDS = {"Netflix", "Prime", "Amazon", "Apple", "Hulu", "Disney"}      # they also publish the namesake
 
 
 def plan_cuts(total: float, clips: int, stills: int) -> tuple[str, int, int]:
@@ -93,18 +95,34 @@ def namesake_year(draft: Draft, film: str) -> str:
     main = draft.sources[0]
     if film != draft.films[0] or not main.film:
         return ""
-    found = re.search(r"\((\d{4}) film\)", unquote(main.link).replace("_", " "))
-    return found[1] if found else ""
+    found = re.search(r"\((?:(\d{4}) )?film\)", unquote(main.link).replace("_", " "))
+    return (found[1] or draft.year) if found else ""
 
 
-def not_this_one(draft: Draft, film: str):
+def confirm_video(draft: Draft, film: str):
+    """For a film that shares its title: a video counts only when its description names this year or these people."""
+    from . import videosearch
+    if not namesake_year(draft, film):
+        return None
+    refused = not_this_one(draft, film, PLATFORM_WORDS)
+
+    def confirm(video: dict) -> bool:
+        text = videosearch.video_text(video["url"])
+        if text and not refused(text) and not NOT_FOOTAGE.search(text.split("\n")[0]):
+            return True
+        log.info("movie: video not confirmed as this %s: %s", film, video["url"])
+        return False
+    return confirm
+
+
+def not_this_one(draft: Draft, film: str, ignore: set | frozenset = frozenset()):
     """A test for pictures that may show a namesake: nothing names this film's year, studio or people."""
     year = namesake_year(draft, film)
     if not year:
         return lambda text: False
     title = set(re.findall(r"\w+", film.lower()))
     names = {w for w in re.findall(r"\b[A-Z][a-z]{4,}\b", draft.sources[0].text[:900])
-             if w not in COMMON and w.lower() not in title}
+             if w not in COMMON and w not in ignore and w.lower() not in title}
     mark = re.compile(r"(?<![0-9a-z])(?:" + "|".join([year, *sorted(names)]) + r")(?![0-9a-z])", re.I)
     return lambda text: not mark.search(re.sub(r"/uploads/\d{4}/", "/", text))      # an upload date says nothing
 
@@ -130,7 +148,8 @@ def collect_clips(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int) 
                                           float(cfg.news["image_timeout"]), kind="movie",
                                           youtube=bool(cfg.news.get("youtube", True)), seen=seen,
                                           official=wl["settings"]["official_channels"],
-                                          unwanted=either(unwanted_for(wl, draft, film), NOT_FOOTAGE.search))
+                                          unwanted=either(unwanted_for(wl, draft, film), NOT_FOOTAGE.search),
+                                          confirm=confirm_video(draft, film))
         except Exception:
             log.exception("movie: video hunt for %s failed (using stills)", film)
             got = []
@@ -184,6 +203,30 @@ def collect_stills(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int,
     return out
 
 
+def screen(cfg: Config, draft: Draft, items: list[dict], folder: Path) -> tuple[list[dict], list[str] | None]:
+    """The candidates the frame check lets through, and what it refused (None = it could not be done)."""
+    verdict = movie_vet.vet(cfg, draft.films, draft.year, draft.sources[0].text, [i["file"] for i in items], folder)
+    if verdict is None:
+        return items, None
+    for n, why in verdict.items():
+        log.info("movie: refused %s (%s)", Path(items[n]["file"]).name, why)
+    return [item for n, item in enumerate(items) if n not in verdict], [verdict[n] for n in sorted(verdict)]
+
+
+def cut_lengths(words: list, total: float, n: int) -> list[float]:
+    """Seconds of each of `n` cuts: every one CUT_MIN..CUT_MAX, landing on the end of a spoken phrase where one is near."""
+    marks = [float(w[1]) for w in words if str(w[2]).rstrip('"\'').endswith((".", "?", "!", ",", ":", ";"))]
+    cuts = [0.0]
+    for i in range(1, n):
+        low = max(cuts[-1] + CUT_MIN, total - (n - i) * CUT_MAX)
+        high = min(cuts[-1] + CUT_MAX, total - (n - i) * CUT_MIN)
+        ideal = min(max(i * total / n, low), max(high, low))
+        near = [m for m in marks if low <= m <= high]
+        cuts.append(min(near, key=lambda m: abs(m - ideal)) if near else ideal)
+    cuts.append(total)
+    return [round(b - a, 3) for a, b in zip(cuts, cuts[1:])]
+
+
 # ------------------------------------------------------------------ one Short
 def hook_seconds(words: list) -> float:
     """How long the big hook stays: until its sentence has been spoken, 2-4 s. After that the frame is clear."""
@@ -221,15 +264,20 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
         shutil.copyfile(item_dir / "voiceover.wav", folder / "voiceover.wav")
         (folder / "script.txt").write_text(draft.script + "\n", encoding="utf-8")
         need = min(MAX_VISUALS, max(MIN_CLIPS, int(total // CUT_MIN)))
-        clips = collect_clips(cfg, wl, draft, folder, need)
+        clips = collect_clips(cfg, wl, draft, folder, min(need + SPARE // 2, MAX_VISUALS))
         for clip in clips:
             if has_audio(cfg, clip["file"]):
                 raise MovieError(f"{clip['file'].name} still has source audio")
+        clips, refused = screen(cfg, draft, clips, folder)
+        checked = refused is not None
+        refused = refused or []
         stills: list[dict] = []
         if len(clips) >= need:                                    # enough clips to need no stills at all
             mode, n_clips, n_stills = plan_cuts(total, len(clips), 0)
         else:
-            stills = collect_stills(cfg, wl, draft, folder, need - len(clips) + 2, clips)
+            stills = collect_stills(cfg, wl, draft, folder, need - len(clips) + SPARE, clips)
+            stills, more = screen(cfg, draft, stills, folder)
+            checked, refused = checked and more is not None, refused + (more or [])
             mode, n_clips, n_stills = plan_cuts(total, len(clips), len(stills))
         shown_clips, shown_stills = clips[:n_clips], stills[:n_stills]
         visuals = movie_frame.face_first(interleave([c["file"] for c in shown_clips], [s["file"] for s in shown_stills]))
@@ -240,6 +288,7 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
                 "framing": "focus", "layout": "movie", "hard_cuts": True,
                 "hook_seconds": hook_seconds(words), "watermark": movie_frame.channel_mark(
                     expand_path(str(movie.settings(cfg)["watermark_file"])), str(movie.settings(cfg)["channel_name"])),
+                "cut_seconds": cut_lengths(words, total, len(visuals)),
                 "crops": {str(c["file"]): movie_frame.clip_filter(c["file"]) for c in shown_clips}}
         channel = movie.settings(cfg)
         if "cinemaspark" in draft.script.lower():              # a script queued before the call-to-action has no pill
@@ -248,7 +297,8 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
             from . import runpod_helper
             info["remote_render"] = runpod_helper.render
         render = render_news_video(cfg, folder, info, words, dur)
-        render.update(mode=mode, clips=len(shown_clips), stills=len(shown_stills), source_audio="stripped")
+        render.update(mode=mode, clips=len(shown_clips), stills=len(shown_stills), source_audio="stripped",
+                      visuals_checked=checked, visuals_refused=refused)
 
         # a frame taken from a clip still needs that clip's credit
         urls = {s["url"] for s in shown_stills if s["kind"] == "frame"}
@@ -358,15 +408,52 @@ def run_batch(cfg: Config, count: int, only: list[str] | None = None, dry_run: b
 
 
 # ------------------------------------------------------------------ stage 3
-def black_stretches(cfg: Config, clip: Path) -> list[float]:
-    """Where the finished Short's picture is black for 0.1 s or more (the text on top does not hide it)."""
+def picture_problems(cfg: Config, clip: Path) -> list[str]:
+    """One pass over the finished Short: black or frozen stretches in the middle of the frame (the text above and below
+    does not hide them), and the delivery contract of the file itself."""
     from .render import _ffmpeg_out, _slot
     if not clip.is_file():
         return []
     with _slot(cfg):
-        _, out = _ffmpeg_out(cfg, ["-i", clip, "-an", "-vf", "crop=iw:ih*0.2:0:ih*0.3,blackdetect=d=0.1:pix_th=0.08",
+        _, out = _ffmpeg_out(cfg, ["-i", clip, "-an", "-vf",
+                                   "crop=iw:ih*0.2:0:ih*0.3,blackdetect=d=0.1:pix_th=0.08,freezedetect=n=-60dB:d=3",
                                    "-f", "null", "-"], timeout=300)
-    return [float(x) for x in re.findall(r"black_start:([\d.]+)", out)]
+    return [*(f"black picture at {float(x):.1f}s" for x in re.findall(r"black_start:([\d.]+)", out)),
+            *(f"frozen picture at {float(x):.1f}s" for x in re.findall(r"freeze_start: ([\d.]+)", out)),
+            *contract_problems(out.split("Output #0")[0])]
+
+
+def contract_problems(info: str) -> list[str]:
+    """What `ffmpeg -i` must say about a finished movie Short."""
+    want = {"H.264 video": r"Video: h264\b", "yuv420p": r"Video: .*\byuv420p", "1080x1920": r"Video: .*\b1080x1920\b",
+            "30 fps": r"Video: .*\b30 fps\b", "AAC sound": r"Audio: aac\b"}
+    return [f"the file is not {name}" for name, regex in want.items() if not re.search(regex, info)]
+
+
+def face_behind_pill(clip: Path, start: float, end: float) -> bool:
+    """A face where the Follow + Subscribe pill sits (sampled frames of the ending)."""
+    import cv2
+    finder = movie_frame._cascade()
+    left, right = movie_cta.PILL_X - movie_cta.PILL_W // 2, movie_cta.PILL_X + movie_cta.PILL_W // 2
+    top, bottom = movie_cta.PILL_Y - movie_cta.PILL_H // 2, movie_cta.PILL_Y + movie_cta.PILL_H // 2
+    moments = tuple(start + (end - start) * x for x in (0.15, 0.5, 0.85))
+    for frame in movie_frame.video_frames(clip, moments):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        for x, y, w, h in finder.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=7, minSize=(200, 200)):
+            if x < right and x + w > left and y + h * 0.15 < bottom and y + h * 0.85 > top:
+                return True
+    return False
+
+
+def contact_sheet(cfg: Config, folder: Path) -> Path:
+    """A frame every 2 s of a finished Short, for looking at it: data/movie_work/qa/<name>.jpg (not in the clip folder)."""
+    from .render import _ffmpeg_out, _slot
+    out = movie.work_dir(cfg) / "qa" / f"{folder.name}.jpg"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with _slot(cfg):
+        _ffmpeg_out(cfg, ["-i", folder / "clip.mp4", "-an", "-vf", "fps=1/2,scale=270:480,tile=6x5", "-frames:v", "1",
+                          "-update", "1", out], timeout=300)
+    return out
 
 
 def check_short(cfg: Config, folder: Path) -> list[str]:
@@ -377,8 +464,7 @@ def check_short(cfg: Config, folder: Path) -> list[str]:
     except (OSError, ValueError):
         return ["analysis.json is missing or unreadable"]
     problems = qa.check(cfg, folder / "clip.mp4", analysis.get("description_full", ""))
-    for at in black_stretches(cfg, folder / "clip.mp4"):
-        problems.append(f"black picture at {at:.1f}s")
+    problems += picture_problems(cfg, folder / "clip.mp4")
     try:
         seconds = probe_duration(cfg, folder / "clip.mp4")
         if seconds >= MAX_SECONDS:
@@ -391,6 +477,11 @@ def check_short(cfg: Config, folder: Path) -> list[str]:
         problems.append(f"too few visuals: {render.get('clips', 0)} clips, {render.get('stills', 0)} stills")
     elif not CUT_MIN - 0.05 <= length / cuts <= CUT_MAX + 0.05:
         problems.append(f"cuts last {length / cuts:.1f}s, outside {CUT_MIN:g}-{CUT_MAX:g}s")
+    if render.get("visuals_checked") is False:
+        problems.append("the pictures were not checked for watermarks or wrong footage: look at every shot")
+    cta = (analysis.get("movie") or {}).get("cta")
+    if cta and (folder / "clip.mp4").is_file() and face_behind_pill(folder / "clip.mp4", float(cta["from"]), length):
+        problems.append("a face may be behind the Follow + Subscribe pill")
     if render.get("source_audio") != "stripped":
         problems.append("source audio was not confirmed stripped")
     if not render.get("music"):
@@ -400,7 +491,7 @@ def check_short(cfg: Config, folder: Path) -> list[str]:
     return problems
 
 
-def run_qa(cfg: Config, latest: int) -> list[tuple[str, list[str]]]:
+def run_qa(cfg: Config, latest: int, frames: bool = False) -> list[tuple[str, list[str]]]:
     """The newest batch's Shorts (at most `latest`), re-checked; problems are saved for the dashboard."""
     made = movie._read_json(movie.work_dir(cfg) / "last_batch.json", {}).get("made", [])
     out = []
@@ -409,6 +500,8 @@ def run_qa(cfg: Config, latest: int) -> list[tuple[str, list[str]]]:
         if not folder.is_dir():
             continue                                              # already rejected / uploaded in the dashboard
         problems = check_short(cfg, folder)
+        if frames and (folder / "clip.mp4").is_file():
+            log.info("movie: contact sheet: %s", contact_sheet(cfg, folder))
         try:
             db.set_qa(cfg.database, folder.name, problems)
         except Exception:

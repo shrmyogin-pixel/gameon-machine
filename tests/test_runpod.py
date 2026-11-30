@@ -66,8 +66,10 @@ class Helper(unittest.TestCase):
 
     def test_it_never_manages_pods(self):
         source = (PROJECT_ROOT / "clipper" / "runpod_helper.py").read_text(encoding="utf-8")
-        self.assertNotIn("/pods", source)
-        self.assertNotIn('method="POST"', source)
+        self.assertNotIn("/pods/", source)                 # only the read-only list; never one Pod's endpoints
+        for verb in ("POST", "PUT", "PATCH", "DELETE"):
+            self.assertNotIn(f'method="{verb}"', source)
+        self.assertNotIn("data=", source)                  # urllib turns a request with a body into a POST
 
     def test_command_line(self):
         with mock.patch.object(rp, "run", return_value=0) as run:
@@ -110,6 +112,14 @@ class NoPod(unittest.TestCase):
     def test_a_pod_failure_renders_on_this_pc(self):
         source = (PROJECT_ROOT / "clipper" / "news_render.py").read_text(encoding="utf-8")
         self.assertIn('if rendered_on == "local":', source)
+
+
+class Billing(unittest.TestCase):
+    def test_running_pods_are_named(self):
+        lines = rp.pod_lines([{"id": "p1", "name": "gpu", "status": "RUNNING", "cost": 0.4}, {"id": "p2", "status": "EXITED"}])
+        self.assertIn("1 RUNNING AND BILLING", lines[0])
+        self.assertIn("$0.4/hr", lines[1])
+        self.assertIn("none running", rp.pod_lines([{"status": "EXITED"}])[0])
 
 
 class Bundle(unittest.TestCase):

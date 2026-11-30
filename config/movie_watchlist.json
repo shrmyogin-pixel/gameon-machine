@@ -4,7 +4,7 @@
   "settings": {
     "feed_hours": 96,
     "min_critics": 10,
-    "catalog_fallback": false,
+    "catalog_fallback": false, "film_repeat_days": 3, "competitors": ["ScreenRant", "NewRockstars", "screencrush", "HeavySpoilers", "Looper", "Cinemablend", "CinemaWins"],
     "angles": {"Dunkirk": {"note": "why the whole film feels like a ticking clock, through its sound (the ticking watch, the rising-tone illusion) and its pacing; not a summary. The hook itself must say it feels like a ticking clock or countdown.", "hook_words": "tick|clock|countdown"}},
     "not_footage": {"Joker": ["Folie"], "Dune": ["Part Two", "Part Three", "Prophecy"], "Godzilla Minus One": ["Minus Zero"], "Blade Runner": ["2049", "2099"]},
     "official_channels": [

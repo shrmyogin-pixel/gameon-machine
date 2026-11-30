@@ -108,6 +108,17 @@ def own_sources(topic: str, root: Path) -> list[dict]:
             for f in sorted(folder.iterdir()) if f.suffix.lower() in EXTENSIONS]
 
 
+def video_text(url: str) -> str:
+    """A YouTube video's title and description (metadata only); "" when it cannot be read."""
+    try:
+        with _ydl({"skip_download": True}) as ydl:
+            data = ydl.extract_info(url, download=False)
+        return f"{data.get('title', '')} {data.get('description', '')}"
+    except Exception as exc:
+        log.info("video search: no description (%s)", type(exc).__name__)
+        return ""
+
+
 def queries(topic: str, kind: str) -> list[str]:
     if kind == "movie":
         return [f"{topic} official trailer", f"{topic} official clip", f"{topic} official teaser"]
@@ -444,7 +455,7 @@ def clips_from(cfg, video: dict, folder: Path, want: int, first_n: int, seen: li
 
 def fetch_clips(cfg, subjects: list[str], folder: Path, own_root: Path, need: int = 5, timeout: float = 15.0,
                 kind: str = "", exclude: str = "", youtube: bool = True, seen: list | None = None,
-                official: list | None = None, unwanted=None) -> list[dict]:
+                official: list | None = None, unwanted=None, confirm=None) -> list[dict]:
     """Up to `need` clips for the first of `subjects` that has footage. A generic subject ("Steam", "PlayStation") is
     not searched: it would match anything. `exclude` is a URL whose video must not be used; `seen` is footage recent
     Shorts showed (see window_prints), which is skipped.
@@ -471,6 +482,8 @@ def fetch_clips(cfg, subjects: list[str], folder: Path, own_root: Path, need: in
             for video in find():
                 if len(kept) >= need:
                     return kept
+                if confirm and video["source"] == "youtube" and not confirm(video):
+                    continue
                 kept += clips_from(cfg, video, folder, min(PER_VIDEO, need - len(kept)), len(kept) + 1,
                                    **({"seen": seen} if seen else {}))
         if kept:

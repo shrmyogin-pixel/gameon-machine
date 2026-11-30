@@ -136,6 +136,15 @@ Movie Shorts only; every gaming rule above is unchanged.
   follow / subscribe line (`movie_cta.CTA_LINES`, added by code), with an animated Follow + Subscribe pill for the
   last 2-3.4 s inside y 1150-1350. No captions for that line or under the pill. Gaming Shorts never get a call-to-action.
 - Captions: no fade and no two lines at once.
+- Frame check (`movie_vet.py`): before rendering, Claude looks at a numbered sheet of every candidate; watermarks, logo
+  or title cards, posters, event photos and other productions are refused. If it cannot run, QA flags the Short.
+  A film that shares its title also needs each video's description to name its year or people.
+- Cuts land on phrase ends where one is near, still 2.5-4 s. `movie-qa` also flags frozen stretches, a wrong file
+  format and a face behind the pill; `--frames` saves a contact sheet in `data/movie_work/qa/`.
+- Similar channels (`competitor_intel.py`, `settings.competitors`): public titles and view counts only, saved to
+  `data/competitor_benchmarks.json`; competitor activity adds at most 1 to buzz (still capped); only counts, never
+  their titles, reach the writer. `python -m clipper competitors` lists candidates with ai and pre scores.
+- No film twice in a batch or within `film_repeat_days` (3), any angle; vague tease hooks are refused.
 - Framing (`movie_frame.py`): full-bleed 9:16, no bars, face or action in the upper middle, slow pan / zoom. Title
   cards, tall posters, interviews and featurettes are rejected. Captions and pill do not move.
 - Films come from the trend radar (`movie_trends.py`): Wikipedia page views, Netflix Top 10, US box office, trade

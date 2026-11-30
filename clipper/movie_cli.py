@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .config import Config, expand_path
 
-COMMANDS = ("movie-tts", "movie-batch", "movie-qa")
+COMMANDS = ("movie-tts", "movie-batch", "movie-qa", "competitors")
 
 
 def count_arg(text: str) -> int:
@@ -38,6 +38,10 @@ def add_parsers(sub) -> None:
     batch.add_argument("--autopost-false", action="store_true", help="nothing is ever uploaded; accepted for movie.bat")
     check = sub.add_parser("movie-qa", help="movie Shorts stage 3: re-check the last batch")
     check.add_argument("--latest", type=count_arg, default=3, help="how many of the last batch to check")
+    check.add_argument("--frames", action="store_true", help="also save a contact sheet of each in data/movie_work/qa")
+    intel = sub.add_parser("competitors", help="movie mode: similar channels' patterns and scored film candidates")
+    intel.add_argument("--refresh", action="store_true", help="read the channels again even if read today")
+    intel.add_argument("--no-ai", action="store_true", help="signal scores only, no Claude call")
 
 
 def run(cfg: Config, args, log: logging.Logger) -> int:
@@ -50,8 +54,11 @@ def run(cfg: Config, args, log: logging.Logger) -> int:
     console.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
     log.addHandler(console)
     try:
+        if args.command == "competitors":
+            from . import competitor_intel
+            return competitor_intel.run(cfg, args.refresh, not args.no_ai)
         if args.command == "movie-qa":
-            rows = movie_batch.run_qa(cfg, args.latest)
+            rows = movie_batch.run_qa(cfg, args.latest, args.frames)
             for name, problems in rows:
                 print(f"  {name}: " + ("passed" if not problems else "; ".join(problems)))
             if not rows:

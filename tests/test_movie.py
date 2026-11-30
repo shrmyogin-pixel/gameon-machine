@@ -13,7 +13,8 @@ from unittest import mock
 from clipper import db, hookbank, movie, movie_batch, movie_frame, movie_trends, videosearch
 from clipper.cli import main
 from clipper.config import PROJECT_ROOT, load_config
-from clipper import movie_cta
+from clipper import competitor_intel, movie_cta, movie_vet
+from datetime import datetime, timedelta, timezone
 from clipper.news_render import build_news_ass
 
 FAKE_CLI = '''import ctypes, json, os, sys, time
@@ -424,6 +425,112 @@ class OfficialFootage(unittest.TestCase):
         self.assertTrue(videosearch.is_official({"channel": "Tin Coffins"}, "Tin Coffins", set()))     # games unchanged
 
 
+class FrameCheck(unittest.TestCase):
+    def test_reply_is_strict(self):
+        self.assertEqual(movie_vet.parse('ok {"reject": [{"n": 2, "why": "watermark", "what": "FILMRISE"}]}', 3),
+                         {1: "watermark: FILMRISE"})
+        self.assertEqual(movie_vet.parse('{"reject": []}', 3), {})
+        for bad in ("nothing", '{"reject": [{"n": 9, "why": "watermark"}]}', '{"reject": [{"n": 1, "why": "dull"}]}'):
+            with self.assertRaises(ValueError):
+                movie_vet.parse(bad, 3)
+
+    def test_refused_pictures_are_not_used_and_a_failed_check_is_not_a_pass(self):
+        cfg, draft = load_config(), draft_for("micro_essay")
+        items = [{"file": Path("a.jpg")}, {"file": Path("b.jpg")}]
+        with mock.patch.object(movie_vet, "vet", return_value={0: "poster: key art"}):
+            self.assertEqual(movie_batch.screen(cfg, draft, items, Path(".")), ([items[1]], ["poster: key art"]))
+        with mock.patch.object(movie_vet, "vet", return_value=None):
+            self.assertEqual(movie_batch.screen(cfg, draft, items, Path(".")), (items, None))
+
+    def test_the_sheet_is_numbered_and_shows_whole_frames(self):
+        import cv2
+        import numpy as np
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for n in range(3):
+                path = Path(tmp) / f"{n}.jpg"
+                cv2.imwrite(str(path), np.full((720, 1280, 3), 80 + n * 40, np.uint8))
+                paths.append(path)
+            made = movie_vet.sheets(paths, Path(tmp))
+            self.assertEqual(len(made), 1)
+            self.assertEqual(cv2.imread(str(made[0])).shape, (233, 2160, 3))
+
+
+class SameTitleVideos(unittest.TestCase):
+    LEAD = "Heartland is a 2026 American drama film starring Jessica Chastain, released by Netflix."
+
+    def draft(self):
+        source = movie.Source(1, "Wikipedia", "Heartland", "https://en.wikipedia.org/wiki/Heartland_%282026_film%29",
+                              self.LEAD, None, "Heartland")
+        return draft_for("easter_eggs", films=["Heartland"], sources=[source])
+
+    def test_a_video_must_name_this_film(self):
+        confirm = movie_batch.confirm_video(self.draft(), "Heartland")
+        texts = {"tv": "Heartland Official Trailer Netflix Amy and her horses",
+                 "film": "Heartland | Official Trailer Jessica Chastain returns to Nashville",
+                 "series": "Heartland Season 19 with Jessica Chastain\nclip", "unread": ""}
+        with mock.patch.object(videosearch, "video_text", side_effect=lambda url: texts[url]):
+            self.assertEqual({k: confirm({"url": k}) for k in texts},
+                             {"tv": False, "film": True, "series": False, "unread": False})
+        self.assertIsNone(movie_batch.confirm_video(draft_for("micro_essay"), "Quiet River"))
+
+
+class Cuts(unittest.TestCase):
+    def test_cuts_land_on_phrase_ends_within_the_limits(self):
+        words = [[i, i + 0.4, "word." if i % 3 == 0 else "word"] for i in range(40)]
+        lengths = movie_batch.cut_lengths(words, 40.0, 13)
+        self.assertEqual(len(lengths), 13)
+        self.assertAlmostEqual(sum(lengths), 40.0, places=2)
+        self.assertTrue(all(2.49 <= x <= 4.01 for x in lengths), lengths)
+        edges = [sum(lengths[:i]) for i in range(1, 13)]
+        self.assertGreaterEqual(sum(abs(e % 3 - 0.4) < 0.01 for e in edges), 8)
+
+    def test_the_limits_hold_at_both_extremes(self):
+        for total, n in ((30.0, 12), (40.0, 10), (57.5, 23)):
+            self.assertTrue(all(2.49 <= x <= 4.01 for x in movie_batch.cut_lengths([], total, n)), (total, n))
+
+    def test_contract(self):
+        good = ("Stream #0:0: Video: h264 (High), yuv420p(tv), 1080x1920 [SAR 1:1], 30 fps, 30 tbr\n"
+                "Stream #0:1: Audio: aac (LC), 48000 Hz")
+        self.assertEqual(movie_batch.contract_problems(good), [])
+        self.assertEqual(movie_batch.contract_problems(good.replace("30 fps", "25 fps")), ["the file is not 30 fps"])
+
+
+class Competitors(unittest.TestCase):
+    def listing(self):
+        titles = [{"id": str(i), "title": f"Movie clip number {i}", "views": 1000} for i in range(10)]
+        titles += [{"id": f"h{i}", "title": "Why did you miss this Clayface ending?", "views": 9000} for i in range(5)]
+        return {"one": titles, "two": titles}
+
+    def test_outliers_and_patterns(self):
+        data = competitor_intel.analyse(self.listing())
+        self.assertEqual(data["outlier_count"], 10)
+        self.assertGreater(data["patterns"]["speaks to 'you'"]["lift"], 1.5)
+        notes = competitor_intel.writer_notes(data)
+        self.assertIn("similar movie channels", notes)
+        self.assertNotIn("Clayface", notes)                    # their titles never reach the writer
+
+    def test_competitor_activity_lifts_a_film_within_the_buzz_cap(self):
+        data = competitor_intel.analyse(self.listing())
+        parts = {"velocity": 1.0, "recency": 1.0, "buzz": 2.0}
+        radar = {"films": [{"title": "Quiet River", "parts": dict(parts)}, {"title": "Clayface", "parts": dict(parts)}]}
+        ranked = competitor_intel.apply(radar, data)["films"]
+        self.assertEqual(ranked[0]["title"], "Clayface")
+        self.assertEqual(ranked[0]["parts"]["buzz"], 2.5)
+        self.assertEqual(radar["films"][1]["parts"]["buzz"], 2.0)              # the radar itself is not changed
+
+    def test_candidates_carry_both_scores_and_say_why_one_is_blocked(self):
+        radar = {"films": [{"title": "Clayface", "parts": {"velocity": 1, "recency": 1, "buzz": 1, "views_per_day": 9000,
+                                                           "view_ratio": 2}, "eggs": True}]}
+        past = [{"film": "Clayface", "angle": "micro_essay", "url": "", "hook": "",
+                 "created": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}]
+        with mock.patch.object(competitor_intel, "ai_scores", return_value={0: (7.0, "big week")}):
+            row = competitor_intel.candidates(load_config(), radar, past, 3)[0]
+        self.assertEqual((row["pre_score"], row["ai_score"]), (3, 7.0))
+        self.assertEqual(row["tags"], ["active trend", "easter eggs"])
+        self.assertIn("last 3 days", row["blocked"])
+
+
 class Duplicates(unittest.TestCase):
     PAST = [{"film": "Dunkirk (2017 film)", "angle": "micro_essay", "url": "https://en.wikipedia.org/wiki/Dunkirk",
              "hook": "You watched Dunkirk and never noticed this sound trick"},
@@ -435,6 +542,17 @@ class Duplicates(unittest.TestCase):
         self.assertIn("source", movie.duplicate_of(self.PAST, ["Other"], "easter_eggs", ["https://variety.com/a"]))
         self.assertIn("hook", movie.duplicate_of(self.PAST, ["Inception"], "easter_eggs", [],
                                                  "You watched Inception and never noticed this sound trick"))
+
+    def test_a_film_is_not_repeated_within_the_window(self):
+        now = datetime.now(timezone.utc)
+        def row(days, angle="micro_essay"):
+            return [{"film": "Hexed", "angle": angle, "url": "", "hook": "",
+                     "created": (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")}]
+        self.assertIn("last 3 days", movie.duplicate_of(row(1), ["Hexed"], "box_office_news", [], days=3))
+        self.assertEqual(movie.duplicate_of(row(5), ["Hexed"], "box_office_news", [], days=3), "")
+        self.assertEqual(movie.duplicate_of(row(1), ["Hexed"], "box_office_news", []), "")
+        self.assertEqual(movie.duplicate_of(row(1, "announcements_roundup"), ["Hexed"], "easter_eggs", [], days=3), "")
+        self.assertEqual(movie.load_watchlist()["settings"]["film_repeat_days"], 3)
 
     def test_history_survives_the_clip_being_deleted(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -516,6 +634,14 @@ class Ending(unittest.TestCase):
             self.assertTrue(150 <= int(x) <= 930 and 1150 <= int(y) <= 1350, (x, y))
         self.assertTrue(540 + movie_cta.PILL_W / 2 <= 960)                      # clear of the right-hand buttons
         self.assertTrue(movie_cta.PILL_Y - movie_cta.PILL_H / 2 >= 1150)
+
+    def test_the_opening_title_never_shares_the_screen_with_a_caption(self):
+        info = {"hook": "Why does it tick?", "outlet": "Wikipedia", "layout": "movie", "hook_seconds": 3.0}
+        for first in (2.76, 2.9, 3.0, 3.4):
+            ass = build_news_ass(info, [[0.0, 0.5, "Why"], [first, first + 0.3, "Then"]], 20.0)
+            title_end = max(end for _, end in self.spans(ass, "Hook"))
+            self.assertLessEqual(title_end, min(start for start, _ in self.spans(ass, "Cap")), first)
+            self.assertNotIn("\fad(90,60)", [ln for ln in ass.splitlines() if ",Hook," in ln][0])
 
     def test_gaming_captions_are_unchanged(self):
         ass = build_news_ass({"hook": "Free game", "outlet": "IGN"}, [[0.0, 0.4, "Free"]], 30.0)

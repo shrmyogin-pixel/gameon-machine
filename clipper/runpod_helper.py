@@ -123,6 +123,27 @@ def api_volumes(key: str, timeout: float = 20) -> list[dict]:
         raise RunpodError(f"RunPod API not reachable ({type(exc).__name__})")
 
 
+def api_pods(key: str, timeout: float = 20) -> list[dict]:
+    """Read-only: the account's Pods, so `check` can say what is billing."""
+    req = urllib.request.Request(f"{API}/pods", headers={"Authorization": f"Bearer {key}", "User-Agent": "gameon-clipper/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read()).get("pods") or []
+    except urllib.error.HTTPError as exc:
+        raise RunpodError(f"RunPod API answered HTTP {exc.code}")
+    except (OSError, ValueError, AttributeError) as exc:
+        raise RunpodError(f"RunPod API not reachable ({type(exc).__name__})")
+
+
+def pod_lines(pods: list[dict]) -> list[str]:
+    running = [p for p in pods if p.get("status") in ("RUNNING", "STARTING", "PROVISIONING")]
+    if not running:
+        return [f"Pods: none running ({len(pods)} stopped or ended). The network volume still bills while it exists."]
+    return [f"Pods: {len(running)} RUNNING AND BILLING - stop in the console when you are done:"] + [
+        f"  {p.get('id')}  {p.get('name')}  {p.get('status')}" + (f"  ${p['cost']}/hr" if p.get("cost") else "")
+        for p in running]
+
+
 def check() -> int:
     """Print what is set up. 0 only when the API key and the volume storage both answered."""
     ok = True
@@ -137,6 +158,10 @@ def check() -> int:
     except RunpodError as exc:
         ok = False
         print(f"RunPod API: NOT VERIFIED: {exc}")
+    try:
+        print("\n".join(pod_lines(api_pods(values(("RUNPOD_API_KEY",))["RUNPOD_API_KEY"]))))
+    except RunpodError as exc:
+        print(f"Pods: not read ({exc})")
     try:
         v = values()
         rclone(["lsf", f"runpod:{v['RUNPOD_VOLUME_ID']}", "--max-depth", "1"], v, timeout=90)
@@ -241,7 +266,8 @@ def check_output(cfg, clip: Path, total: float) -> None:
     _, info = _ffmpeg_out(cfg, ["-i", clip], timeout=60)
     length = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info)
     seconds = int(length[1]) * 3600 + int(length[2]) * 60 + float(length[3]) if length else 0.0
-    if not (re.search(r"Video: h264\b.*\b1080x1920\b", info) and re.search(r"Audio:", info)):
+    if not (re.search(r"Video: h264\b.*\b1080x1920\b", info) and re.search(r"Audio:", info)
+            and re.search(r"Video: .*\byuv420p", info)):
         raise RunpodError("the Pod's file is not a 1080x1920 H.264 video with sound")
     if not (abs(seconds - total) < 1.0 and seconds < 58.0):
         raise RunpodError(f"the Pod's file is {seconds:.1f}s, expected {total:.1f}s")

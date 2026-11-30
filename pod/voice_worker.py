@@ -63,6 +63,8 @@ def check_manifest(manifest: dict, job: Path) -> list[str]:
         raise ValueError("args must be a list of strings")
     for i, a in enumerate(args):
         if a == "-i":
+            if args[i + 1].lower().endswith(".mp4") and (i == 0 or args[i - 1] != "-an"):
+                raise ValueError("a video input must be muted with -an")
             source = (job / args[i + 1]).resolve()
             if job.resolve() not in source.parents or not source.is_file():
                 raise ValueError(f"input {args[i + 1]} is not in the bundle")

@@ -70,7 +70,7 @@ def events(start: float, total: float, handle: str, font: str) -> list[str]:
     shape(5, start, click, bell_x, PILL_Y, DARK, BELL)
     ring = "".join(f"\\t({i * 90},{(i + 1) * 90},\\frz{angle})" for i, angle in enumerate((22, -20, 16, -12, 7, 0)))
     shape(5, click, total, bell_x, PILL_Y, DARK, BELL, ring)
-    add(5, start, total, f"\\an5\\pos({PILL_X},{HANDLE_Y})\\fn{font}\\fs36\\bord4\\3c{DARK}\\shad0\\1c{WHITE}\\fad(120,0)",
+    add(5, start, total, f"\\an5\\pos({PILL_X},{HANDLE_Y})\\fn{font}\\fs40\\bord4\\3c{DARK}\\shad0\\1c{WHITE}\\fad(120,0)",
         handle)
     arrive = int((click - start) * 1000)
     leave = max(arrive - int(CLICK_TRAVEL * 1000), 0)

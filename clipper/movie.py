@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import db, movie_cta, factcheck, hookbank, movie_trends, newsimage, promo, watchlist
+from . import competitor_intel, db, movie_cta, factcheck, hookbank, movie_trends, newsimage, promo, watchlist
 from .config import PROJECT_ROOT, Config, expand_path
 from .hookscore import banned_in, closer_banned, names_subject, opener_of, rank_hooks, words_of
 from .lifecycle import clean_link, story_keys
@@ -174,12 +174,28 @@ def _hook_words(hook: str, films: list) -> set[str]:
     return {w for w in movie_trends.norm(hook).split() if w not in skip}
 
 
-def duplicate_of(past: list[dict], films: list, angle: str, urls: list, hook: str = "") -> str:
+def film_covered(past: list[dict], films: list, days: int, now: datetime | None = None) -> str:
+    """'' unless one of these films got a Short (any angle) in the last `days` days."""
+    if days <= 0:
+        return ""
+    now = now or datetime.now(timezone.utc)
+    mine = {movie_trends.norm(f) for f in films} - {""}
+    for row in past:
+        if row.get("created") and row.get("angle") != "announcements_roundup" and movie_trends.norm(row["film"]) in mine:
+            made = datetime.fromisoformat(row["created"]).replace(tzinfo=timezone.utc)
+            if now - made < timedelta(days=days):
+                return f"{row['film']} already had a Short in the last {days} days"
+    return ""
+
+
+def duplicate_of(past: list[dict], films: list, angle: str, urls: list, hook: str = "", days: int = 0) -> str:
     """Why this would repeat an earlier Short ('' = it is new): same film and angle, same source article, or a hook
     that says the same thing."""
     mine = {movie_trends.norm(f) for f in films} - {""}
     links = {clean_link(u) for u in urls if u and "wikipedia.org" not in u}   # one article page serves many angles
     words = _hook_words(hook, films)
+    if angle != "announcements_roundup" and (again := film_covered(past, films, days)):
+        return again
     for row in past:
         if row["angle"] == angle and movie_trends.norm(row["film"]) in mine:
             return f"already made a {angle} Short about {row['film']}"
@@ -406,7 +422,7 @@ VOICE RULES:
 {voice}
 
 BUCKET: {bucket}
-TASK: {task}{angle}
+TASK: {task}{angle}{competitors}
 
 TREND SIGNALS (why this was picked; do not quote them in the script):
 {signals}
@@ -446,12 +462,13 @@ def angle_note(wl: dict, sources: list) -> str:
     return f"\nANGLE (keep the hook and the whole script on this, using only facts in the source): {note}" if note else ""
 
 
-def build_prompt(cfg: Config, wl: dict, bucket: str, sources: list, pattern: dict, openers: list[str]) -> str:
+def build_prompt(cfg: Config, wl: dict, bucket: str, sources: list, pattern: dict, openers: list[str],
+                 notes: str = "") -> str:
     s = settings(cfg)
     voice = (PROJECT_ROOT / "voice.md").read_text(encoding="utf-8")
     rows = "\n\n".join(f"--- id {x.id} | {x.outlet} | {x.title}\n{x.text}" for x in sources)
     return PROMPT.format(voice=voice, bucket=bucket, task=TASKS[bucket].format(min_critics=wl["settings"]["min_critics"]),
-                         angle=angle_note(wl, sources),
+                         angle=angle_note(wl, sources), competitors=notes,
                          signals="\n".join(f"id {x.id}: {x.signals.get('why', 'none')}" for x in sources[:8]),
                          rows=rows, bmin=int(s["script_min_words"]) - 8, bmax=int(s["script_max_words"]) - 12,
                          pattern=pattern["pattern"], pattern_id=pattern["id"],
@@ -524,6 +541,11 @@ def fact_problems(bucket: str, draft: Draft, data: dict, min_critics: int) -> li
     return problems
 
 
+# teases with no shape: the viewer cannot tell what kind of answer is coming
+VAGUE = re.compile(r"won'?t believe|changed everything|what happened next|(?:this|it) is (?:wild|crazy|insane)|wait for it|"
+                   r"you need to see this", re.I)
+
+
 def branded(items: list[str], own: list[str]) -> list[str]:
     """The channel's tags first, once each."""
     have = {x.lower() for x in own}
@@ -567,6 +589,8 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
     score = d.get("score")
     if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 10:
         raise MovieError("'score' must be a number 0-10")
+    if VAGUE.search(chosen.hook):
+        raise MovieError("the first hook is a vague tease; name what kind of thing the viewer is about to learn")
     if DRY.search(chosen.hook) or not PULL.search(chosen.hook):
         raise MovieError("the first hook reads like an encyclopedia line; open on a curiosity gap, a twist or a reaction")
     if opener_of(chosen.hook) in openers:
@@ -625,12 +649,13 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
     radar = radar or {"films": []}
     past = [] if remake else (history(cfg) if past is None else past)
     name = bucket["name"]
+    days = int(wl["settings"].get("film_repeat_days", 0))
     tried, last = 0, "no trending, suitable source found"
     for sources in source_sets(cfg, wl, bucket, radar, film):
         first = sources[0]
         if name != "announcements_roundup":
             about = [first.film or first.signals.get("film", "")]
-            if repeat := duplicate_of(past, about, name, [first.link]):
+            if repeat := duplicate_of(past, about, name, [first.link], days=days):
                 log.info("movie: %s: skipped: %s", name, repeat)
                 last = repeat
                 continue
@@ -639,7 +664,7 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
             last = gap
             continue
         tried += 1
-        prompt = build_prompt(cfg, wl, name, sources, pattern, openers)
+        prompt = build_prompt(cfg, wl, name, sources, pattern, openers, radar.get("notes", ""))
         note = ""
         for _ in range(int(cfg.ai["retries"]) + 1):
             try:
@@ -648,7 +673,7 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                     last = "the writer skipped the source"
                     break
                 films = draft.films if name == "announcements_roundup" else draft.films[:1]
-                if repeat := duplicate_of(past, films, name, [s.link for s in draft.sources], draft.hook):
+                if repeat := duplicate_of(past, films, name, [s.link for s in draft.sources], draft.hook, days):
                     raise MovieError(f"this repeats an earlier Short: {repeat}")
                 return draft
             except (MovieError, EditorError) as exc:
@@ -790,7 +815,9 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
     queue = {"run_id": run_id, "max_seconds": max_seconds, "items": [], "failed": [], "drafts": []}
     if film and len(slots) != 1:
         raise MovieError("--film needs exactly one --bucket")
-    radar = movie_trends.radar(cfg, wl)
+    bench = competitor_intel.benchmarks(cfg, wl)
+    radar = competitor_intel.apply(movie_trends.radar(cfg, wl), bench)
+    radar["notes"] = competitor_intel.writer_notes(bench)
     past = history(cfg)
     openers: list[str] = []
     for n, bucket in enumerate(slots, start=1):
@@ -801,7 +828,8 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
             if not pattern:
                 raise MovieError("data/hook_bank.json has no hook pattern for this bucket")
             draft = write_draft(cfg, wl, bucket, pattern, openers, radar, past, film, remake)
-            past += [{"film": x, "angle": name, "url": s.link, "hook": draft.hook} for x in draft.films[:1]
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")      # no film twice in one batch either
+            past += [{"film": x, "angle": name, "url": s.link, "hook": draft.hook, "created": now} for x in draft.films[:1]
                      for s in draft.sources[:1]]
             log.info("movie: %s: AI %.1f, pre-score %.1f (%s)", name, draft.score, draft.pre_score,
                      draft.signals.get("why", ""))

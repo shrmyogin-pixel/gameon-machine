@@ -107,6 +107,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         said = movie_cta.spoken_at(words)                  # the spoken line itself is never captioned
         captions_end = float(cta["from"]) if said is None else min(float(cta["from"]), said)
         words = [w for w in words if w[0] < captions_end - 0.05]
+    if movie:                          # the title is gone, with no fade, before the first caption is on screen
+        first = words[0][0] if words else total
+        hook_end = _ass_time(min(float(info.get("hook_seconds") or total), first, total))
+        headline = headline.replace("\fad(90,60)", "\fad(90,0)")
     lines = [headline.replace(f",{t1},Hook,", f",{hook_end},Hook,", 1),
              ev(3, "Kicker", W // 2, KICKER_Y, pop_tags(240, 60, 110), kicker),
              ev(0, "Src", MOVIE_SOURCE[0], MOVIE_SOURCE[1], "", source, an=1) if movie else ev(0, "Src", W // 2, 1330, "", source)]
@@ -290,7 +294,10 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
         raise RenderError("no usable real picture to show (placeholders are not allowed)")
     dense = info.get("dense")
     if info.get("exact_cuts"):                                 # movie Shorts: the caller chose the visuals
-        segs = [(i, total / len(visuals)) for i in range(len(visuals))]
+        lengths = info.get("cut_seconds") or []
+        if len(lengths) != len(visuals):                       # a picture was dropped: equal cuts
+            lengths = [total / len(visuals)] * len(visuals)
+        segs = list(enumerate(lengths))
     elif dense:                                                # every visual once, equal time each
         floor = DENSE_VIDEOS if dense == "video" else DENSE_PHOTOS
         n = dense_count(total, len(visuals), dense)

@@ -39,6 +39,10 @@ Scripts, footage, QA and the review dashboard stay on this PC. A Pod can do two 
    Pod's environment variable `NVIDIA_DRIVER_CAPABILITIES=all` or pick another template; the PC keeps rendering locally.
 3. On the PC: `.venv\Scripts\python.exe -m clipper runpod check` shows `Pod worker: running`, then `movie.bat`.
 4. **Stop the Pod** in the console. The worker exiting (after 20 idle minutes) does not stop billing.
+   `python -m clipper runpod check` lists any Pod still running. Stopping or ending a Pod clears its container disk
+   (FFmpeg is reinstalled next time); the network volume keeps the voice engine and model, and bills until deleted.
+   RunPod's command-line `--stop-after` / `--terminate-after` options were never enforced: do not rely on them.
+   If no GPU is in stock in EU-RO-1, wait or try another GPU type there: the volume stays where it is.
 
 ## What is sent
 Per render: that Short's clips and stills, voiceover, music track, watermark, captions, the FFmpeg command and four
