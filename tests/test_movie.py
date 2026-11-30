@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from clipper import db, hookbank, movie, movie_batch, movie_frame, videosearch
+from clipper import db, hookbank, movie, movie_batch, movie_frame, movie_trends, videosearch
 from clipper.cli import main
 from clipper.config import PROJECT_ROOT, load_config
 
@@ -97,6 +97,11 @@ class MovieBat(unittest.TestCase):
         self.assertEqual(self.run_bat("2", "--bucket", "easter_eggs"), 0)
         self.assertEqual(self.option("movie-batch", "--count"), "2")
         self.assertEqual(self.option("movie-batch", "--bucket"), "easter_eggs")
+
+    def test_a_quoted_film_title_reaches_both_steps(self):
+        self.assertEqual(self.run_bat("--bucket", "micro_essay", "--film", "Dunkirk (2017 film)", "--remake"), 0)
+        for command in ("movie-tts", "movie-batch"):
+            self.assertEqual(self.option(command, "--film"), "Dunkirk (2017 film)")
 
     def test_dry_run_never_renders(self):
         self.assertEqual(self.run_bat("--dry-run"), 0)
@@ -292,16 +297,25 @@ class Framing(unittest.TestCase):
         self.assertFalse(movie_frame.is_title_card(self.picture(100)[100:600, 0:500]))
 
     def test_the_short_opens_on_a_face_when_there_is_one(self):
-        with mock.patch.object(movie_frame, "video_frames", side_effect=lambda p, s=None: p), \
-                mock.patch.object(movie_frame, "opens_on_a_face", side_effect=lambda frames: frames == "c"):
+        with mock.patch.object(movie_frame, "first_frames", side_effect=lambda p: p), \
+                mock.patch.object(movie_frame, "opens_on_a_face", side_effect=lambda frames: frames in ("c", "d.mp4")):
             self.assertEqual(movie_frame.face_first(["a", "b", "c", "d"]), ["c", "a", "b", "d"])
+            self.assertEqual(movie_frame.face_first(["c", "d.mp4"]), ["d.mp4", "c"])      # a clip with a face wins
             self.assertEqual(movie_frame.face_first(["a", "b"]), ["a", "b"])
 
-    def test_a_clip_that_goes_black_is_dropped(self):
+    def test_two_black_frames_in_a_row_drop_a_clip(self):
+        self.assertTrue(movie_frame.black_run([90, 90, 3, 2, 90]))
+        self.assertFalse(movie_frame.black_run([90, 3, 90, 2, 90]))
+
+    def test_black_and_white_photos_are_not_stills_of_a_colour_film(self):
+        import cv2
         import numpy as np
-        lit, black = np.full((90, 160, 3), 90, np.uint8), np.zeros((90, 160, 3), np.uint8)
-        self.assertTrue(movie_frame.fades_to_black([lit, black, black, lit]))
-        self.assertFalse(movie_frame.fades_to_black([lit, black, lit, lit]))
+        with tempfile.TemporaryDirectory() as tmp:
+            grey = np.random.default_rng(3).integers(0, 255, (720, 1280), np.uint8)
+            path = Path(tmp) / "g.png"
+            cv2.imwrite(str(path), cv2.cvtColor(grey, cv2.COLOR_GRAY2BGR))
+            self.assertTrue(movie_batch.good_still(path))
+            self.assertFalse(movie_batch.good_still(path, colour=True))
 
     def test_tall_posters_are_not_stills(self):
         import cv2
@@ -329,6 +343,93 @@ class Hooks(unittest.TestCase):
         bank = {"hooks": [old, *wl["hook_patterns"]]}
         self.assertNotIn(old, movie.active_bank(bank, wl)["hooks"])
         self.assertIn(old, bank["hooks"])
+
+
+class Radar(unittest.TestCase):
+    NOW = movie_trends.datetime(2026, 11, 30, tzinfo=movie_trends.timezone.utc)
+
+    def film(self, **extra):
+        film = {"views": [1000] * 14 + [3000] * 3, "news": [{"published": "2026-11-29T12:00:00+00:00"}], **extra}
+        film["parts"] = movie_trends.score_parts(film, self.NOW)
+        return film
+
+    def test_rising_charting_news_beats_a_flat_catalog_film(self):
+        hot = self.film(netflix=1, trailer_views=5_000_000)
+        flat = self.film(views=[1000] * 17, news=[])
+        self.assertEqual(flat["parts"]["velocity"], 0.0)
+        self.assertEqual(flat["parts"]["recency"], 0.0)
+        self.assertGreater(movie_trends.trend_score(hot), movie_trends.trend_score(flat) + 3)
+        self.assertLessEqual(movie_trends.pre_score(hot["parts"], 10), 10)
+        self.assertEqual(movie_trends.pre_score({}, 5), 1.0)
+
+    def test_netflix_file_keeps_only_this_weeks_films(self):
+        text = ("week\tcategory\tweekly_rank\tshow_title\n2026-11-22\tFilms (English)\t1\tSteps\n"
+                "2026-11-22\tTV (English)\t1\tA Show\n2026-11-15\tFilms (English)\t1\tOld One\n")
+        self.assertEqual(movie_trends.netflix_films(text), {"Steps": 1})
+
+    def test_a_one_word_title_must_be_capitalised(self):
+        self.assertTrue(movie_trends.mentions("Steps", "Netflix hit Steps gets a sequel"))
+        self.assertFalse(movie_trends.mentions("Steps", "Studio steps back from the deal"))
+        self.assertFalse(movie_trends.mentions("King", "Stephen King on his next novel"))
+        self.assertTrue(movie_trends.mentions("King", "Shah Rukh Khan's 'King' sets a date"))
+        self.assertFalse(movie_trends.recognisable({"parts": {"views_per_day": 500}}))
+        self.assertTrue(movie_trends.recognisable({"netflix": 4, "parts": {"views_per_day": 500}}))
+
+    def test_only_trending_films_unless_the_catalog_is_switched_on(self):
+        wl = movie.load_watchlist()
+        bucket = next(b for b in wl["buckets"] if b["name"] == "micro_essay")
+        hot = self.film(article="Hot Film", title="Hot Film", year="2025")
+        later = self.film(article="Next Year", title="Next Year", year="2027")
+        radar = {"films": [hot, later]}
+        self.assertEqual([a for a, _ in movie.trending_articles(wl, bucket, radar, self.NOW)], ["Hot Film"])
+        self.assertEqual(movie.trending_articles(wl, bucket, {"films": []}, self.NOW), [])
+        wl["settings"]["catalog_fallback"] = True
+        self.assertTrue(movie.trending_articles(wl, bucket, {"films": []}, self.NOW))
+
+
+class Duplicates(unittest.TestCase):
+    PAST = [{"film": "Dunkirk (2017 film)", "angle": "micro_essay", "url": "https://en.wikipedia.org/wiki/Dunkirk",
+             "hook": "You watched Dunkirk and never noticed this sound trick"},
+            {"film": "Quiet River", "angle": "box_office_news", "url": "https://variety.com/a?utm_source=x", "hook": ""}]
+
+    def test_same_film_and_angle_source_or_hook(self):
+        self.assertIn("already made", movie.duplicate_of(self.PAST, ["Dunkirk"], "micro_essay", []))
+        self.assertEqual(movie.duplicate_of(self.PAST, ["Dunkirk"], "ending_explained", ["https://en.wikipedia.org/wiki/Dunkirk"]), "")
+        self.assertIn("source", movie.duplicate_of(self.PAST, ["Other"], "easter_eggs", ["https://variety.com/a"]))
+        self.assertIn("hook", movie.duplicate_of(self.PAST, ["Inception"], "easter_eggs", [],
+                                                 "You watched Inception and never noticed this sound trick"))
+
+    def test_history_survives_the_clip_being_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = load_config()
+            cfg.data_dir, cfg.database, cfg.clips_dir = Path(tmp), Path(tmp) / "c.sqlite", Path(tmp) / "clips"
+            movie.remember(cfg, draft_for("micro_essay"))
+            self.assertIn("already made", movie.duplicate_of(movie.history(cfg), ["Quiet River"], "micro_essay", []))
+
+
+class MovieLayout(unittest.TestCase):
+    def test_nothing_over_the_middle_of_the_frame_after_the_hook(self):
+        from clipper.news_render import build_news_ass
+        info = {"hook": "Why does it tick?", "outlet": "Wikipedia", "layout": "movie", "hook_seconds": 2.5, "badge": "X"}
+        ass = build_news_ass(info, [[0.0, 0.4, "Why"], [2.6, 3.0, "Later"]], 40.0)
+        self.assertRegex(ass, r"Dialogue: 2,0:00:00.00,0:00:02.50,Hook")
+        self.assertIn("\\an2\\pos(540,1385)", ass)                          # the title is below the faces
+        self.assertNotIn("WHY}", ass.split("[Events]")[1].split("Src")[1])    # no captions under the title
+        self.assertIn("\\an1\\pos(48,1448)}Source: Wikipedia", ass)
+        self.assertIn("\\pos(540,1290)", ass)
+        plain = build_news_ass({**info, "layout": ""}, [[0.0, 0.4, "Why"]], 40.0)
+        self.assertIn("\\pos(540,1330)", plain)                            # gaming Shorts are unchanged
+        self.assertIn("\\pos(540,1180)", plain)
+        self.assertIn("\\pos(540,235)", plain)
+
+    def test_hook_time_follows_the_first_sentence(self):
+        self.assertEqual(movie_batch.hook_seconds([[0, 1, "Why"], [1, 2.6, "now?"], [3, 4, "Next"]]), 2.8)
+        self.assertEqual(movie_batch.hook_seconds([[0, 9, "end."]]), 4.0)
+
+    def test_movie_clips_never_take_a_gaming_slot_by_themselves(self):
+        from clipper import routing
+        clip = {"id": 1, "platform": "movie", "moment_kind": "movie", "ai_score": 10, "sensitive": False}
+        self.assertNotEqual(routing.plan(load_config(), [clip])[1]["platform"], "youtube")
 
 
 def draft_for(bucket, **over):
@@ -374,11 +475,30 @@ class SourceChecks(unittest.TestCase):
         reply = json.dumps({"films": [film], "hooks": ["Why does Mad Max: Fury Road glow at night?"] * 5,
                             "hook_pattern": "p", "script_body": body, "headline": "Fury Road lighting",
                             "title": "Mad Max lighting explained", "description": "Lighting.", "tags": ["a"] * 8,
-                            "hashtags": [], "technique": "lighting"})
+                            "hashtags": [], "technique": "lighting", "score": 7})
         draft = movie.validate(cfg, wl, {"name": "micro_essay", "badge": "FILM CRAFT"}, [source], reply, {"id": "p"}, [])
         self.assertEqual(draft.films, [film])
         with self.assertRaisesRegex(movie.MovieError, "already used"):
             movie.validate(cfg, wl, {"name": "micro_essay", "badge": "X"}, [source], reply, {"id": "p"}, ["why does"])
+
+    def test_a_possessive_still_names_the_film(self):
+        cfg, wl = load_config(), movie.load_watchlist()
+        source = movie.Source(1, "Wikipedia", "Quiet River", "https://en.wikipedia.org/wiki/x", "Quiet River lighting.", None,
+                              "Quiet River")
+        body = " ".join(["The crew planned every light with care and patience."] * 12) + " Would you notice it?"
+        reply = json.dumps({"films": ["Quiet River"], "hooks": ["Did Quiet River's lighting fool you?"] * 5,
+                            "hook_pattern": "p", "script_body": body, "headline": "Quiet River lighting",
+                            "title": "Quiet River lighting explained", "description": "Lighting.", "tags": ["a"] * 8,
+                            "hashtags": [], "technique": "lighting", "score": 6})
+        draft = movie.validate(cfg, wl, {"name": "micro_essay", "badge": "X"}, [source], reply, {"id": "p"}, [])
+        self.assertEqual((draft.score, draft.pre_score > 0), (6.0, True))
+
+    def test_the_dunkirk_hook_must_say_ticking_clock(self):
+        wl = movie.load_watchlist()
+        source = movie.Source(1, "Wikipedia", "Dunkirk", "https://en.wikipedia.org/wiki/x", "", None, "Dunkirk")
+        rule = movie.angle_for(wl, [source])["hook_words"]
+        self.assertRegex("Why does Dunkirk feel like a ticking clock?", rule)
+        self.assertNotRegex("You heard Dunkirk, did you catch this?", rule)
 
     def test_credit_line(self):
         self.assertTrue(movie.credit_line(draft_for("micro_essay"), ["Video: A24 (YouTube) x"]).startswith("Sources & Credits: Variety"))

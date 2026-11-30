@@ -10,7 +10,7 @@ from pathlib import Path
 
 log = logging.getLogger("clipper")
 
-TARGET_Y = 0.42            # where the subject's centre goes: about y=800, above the captions (y=1180)
+TARGET_Y = 0.40            # where the subject's centre goes: about y=800, above the captions (y=1180)
 ZOOM = 1.06                # a little margin, so there is room to place the subject and to pan
 DRIFT = 60                 # source pixels a clip pans over its cut
 SAMPLES = (0.3, 1.2, 2.1, 3.0, 3.9)
@@ -31,12 +31,31 @@ def video_frames(path: Path, seconds: tuple = SAMPLES) -> list:
         cap.release()
 
 
-SHOWN = (0.1, 0.4, 0.8, 1.2, 1.6, 2.0, 2.4, 2.8, 3.2, 3.6)      # the part of a clip a 2.5-4 s cut can show
+def black_run(means: list, longest: int = 2) -> bool:
+    """`longest` or more consecutive (nearly) black frames: a fade or a blank gap that would show on screen."""
+    run = 0
+    for mean in means:
+        run = run + 1 if mean < 18 else 0
+        if run >= longest:
+            return True
+    return False
 
 
-def fades_to_black(frames: list) -> bool:
-    """Two sampled moments are (nearly) black: a fade or a blank gap that would sit on screen."""
-    return sum(float(f.mean()) < 14 for f in frames) >= 2
+def has_black_frames(path: Path, seconds: float = 4.2) -> bool:
+    """Every frame of the part a cut can show is looked at, not samples."""
+    import cv2
+    cap = cv2.VideoCapture(str(path))
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30
+        means = []
+        while len(means) < int(seconds * fps):
+            ok, img = cap.read()
+            if not ok:
+                break
+            means.append(float(img[::8, ::8].mean()))
+        return black_run(means)
+    finally:
+        cap.release()
 
 
 def bars(frames: list) -> tuple[int, int, int, int] | None:
@@ -74,10 +93,24 @@ def opens_on_a_face(frames: list) -> bool:
     return False
 
 
+def first_frames(path) -> list:
+    """What a visual shows at the start: a clip's first moments, or the picture itself."""
+    import cv2
+    if Path(path).suffix.lower() == ".mp4":
+        return video_frames(path, (0.1, 0.6, 1.2))
+    img = cv2.imread(str(path))
+    return [] if img is None else [img]
+
+
+def is_monochrome(frame) -> bool:
+    import cv2
+    return float(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[..., 1].mean()) < 12
+
+
 def face_first(paths: list) -> list:
-    """The same clips with the first one that opens on a face moved to the front."""
-    for i, path in enumerate(paths):
-        if opens_on_a_face(video_frames(path, (0.1, 0.6, 1.2))):
+    """The same visuals with the first one that opens on a face moved to the front (clips are looked at first)."""
+    for i, path in sorted(enumerate(paths), key=lambda p: Path(p[1]).suffix.lower() != ".mp4"):
+        if opens_on_a_face(first_frames(path)):
             return [path, *paths[:i], *paths[i + 1:]]
     return list(paths)
 

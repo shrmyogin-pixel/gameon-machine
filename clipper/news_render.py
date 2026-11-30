@@ -32,6 +32,9 @@ PICTURE_TIMEOUT = 600          # a picture render that takes longer than this is
 KB_ZOOM = 0.14                 # Ken Burns: a still picture zooms from 1.00x to 1.14x within its cut, so it never sits
 WHITE, BLACK = "&H00FFFFFF&", "&H00101010&"             # hook and captions: white on a black outline, gold accent (BGR)
 BADGE_YELLOW, BADGE_TEXT = "&H0000D4FF&", "&H00141414&"   # category badge: plain solid yellow, near-black text (BGR)
+MOVIE_HOOK_BOTTOM = 1385                              # the opening title ends here, below the faces
+MOVIE_CAPTION_Y, MOVIE_SOURCE = 1290, (48, 1448)      # movie Shorts: lower-middle captions, source in the corner
+MOVIE_MARK = (36, 96, 150, 0.85)                      # x, y, width, opacity of the channel badge, top left
 KICKER_Y, NEWS_HOOK_Y = 150, 235      # kicker chip then the big hook, both below the Shorts top bar
 IMAGE_CUT = (2.0, 2.5)         # seconds a still picture stays on screen
 VIDEO_CUT = (3.0, 4.0)         # seconds a video clip stays on screen
@@ -62,6 +65,8 @@ def build_news_ass(info: dict, words: list, dur: float) -> str:
     hook = _ass_text(mask(info["hook"]).upper())
     n = len(words_of(hook))
     hook_size = 118 if n <= 5 else 104 if n <= 8 else 90
+    if info.get("layout") == "movie":
+        hook_size = min(hook_size, 92)
     subject = (info.get("subjects") or [info.get("headline") or info["hook"]])[0]
     kicker = info.get("badge") or badge_label(info.get("bucket", ""), info.get("kind", "news"), subject)
     source = _ass_text(mask(f"Source: {info['outlet']}"))
@@ -84,12 +89,19 @@ Style: Src,{f['head']},34,&H00F0F0F0,&H000000FF,{BLACK},&H96000000,0,0,0,0,100,1
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     t0, t1 = _ass_time(0), _ass_time(total)
+    movie = info.get("layout") == "movie"                 # CinemaSpark: nothing sits over faces
+    hook_end = _ass_time(min(float(info.get("hook_seconds") or total), total)) if movie else t1
     def ev(layer: int, style: str, x: int, y: int, tags: str, text: str, an: int = 8) -> str:
         return f"Dialogue: {layer},{t0},{t1},{style},,0,0,0,,{{\\an{an}\\pos({x},{y}){tags}}}{text}"
-    lines = [ev(2, "Hook", W // 2, NEWS_HOOK_Y, "\\blur1" + pop_tags(260), accent_text(hook, ACCENT, WHITE)),
+    headline = (ev(2, "Hook", W // 2, MOVIE_HOOK_BOTTOM, "\\blur1" + pop_tags(260), accent_text(hook, ACCENT, WHITE), an=2)
+                if movie else ev(2, "Hook", W // 2, NEWS_HOOK_Y, "\\blur1" + pop_tags(260), accent_text(hook, ACCENT, WHITE)))
+    if movie:                                              # the title says those words: no captions under it
+        shown_from = float(info.get("hook_seconds") or 0)
+        words = [w for w in words if w[0] >= shown_from - 0.25]
+    lines = [headline.replace(f",{t1},Hook,", f",{hook_end},Hook,", 1),
              ev(3, "Kicker", W // 2, KICKER_Y, pop_tags(240, 60, 110), kicker),
-             ev(0, "Src", W // 2, 1330, "", source)]
-    lines += pop_caption_events(words, 0.0, dur + 0.05, lang, y=CAPTION_Y, size=f["cap_size"])
+             ev(0, "Src", MOVIE_SOURCE[0], MOVIE_SOURCE[1], "", source, an=1) if movie else ev(0, "Src", W // 2, 1330, "", source)]
+    lines += pop_caption_events(words, 0.0, dur + 0.05, lang, y=MOVIE_CAPTION_Y if movie else CAPTION_Y, size=f["cap_size"])
     return header + "\n".join(lines) + "\n"
 
 
@@ -282,11 +294,13 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
         scrim_png(scrim)
         chains = []
         k = len(segs)
-        xf = XFADE if k > 1 else 0.0
+        hard = bool(info.get("hard_cuts"))                    # movie Shorts: no blended in-between frames
+        xf = XFADE if k > 1 and not hard else 0.0
         cuts = [sum(sec for _, sec in segs[:i]) for i in range(k + 1)]      # cut times T_0..T_k (T_k = total)
         for i, (vi, seconds) in enumerate(segs):
             # each picture runs a little past its cut so the next one can fade/slide in over it
-            n = round((seconds + (xf if i < k - 1 else 0.0)) * FPS)
+            n = (round(cuts[i + 1] * FPS) - round(cuts[i] * FPS) if hard
+                 else round((seconds + (xf if i < k - 1 else 0.0)) * FPS))
             if is_video(visuals[vi]):
                 args += ["-an", "-i", visuals[vi]]                  # source audio is never even decoded
                 framed = (info.get("crops") or {}).get(str(visuals[vi]), "")
@@ -309,7 +323,9 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
         args += ["-i", mp3, "-i", scrim]
         voice_idx, scrim_idx, next_idx = k, k + 1, k + 2
         joins, prev = [], "z0"
-        for i in range(1, k):                                   # varied transition at every cut
+        if hard and k > 1:
+            joins, prev = ["".join(f"[z{i}]" for i in range(k)) + f"concat=n={k}:v=1:a=0[vc]"], "vc"
+        for i in range(1, 1 if hard else k):                                   # varied transition at every cut
             name = TRANSITIONS[(seed + i) % len(TRANSITIONS)]
             joins.append(f"[{prev}][z{i}]xfade=transition={name}:duration={xf}:offset={cuts[i]:.3f}[x{i}]")
             prev = f"x{i}"
@@ -333,8 +349,11 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
         else:
             audio = f"[{voice_idx}:a]{voice_chain}[a]"
         wm = watermark_parts(cfg, index=next_idx)
-        if wm and info.get("watermark"):                       # the movie channel's own mark
-            wm = (Path(info["watermark"]), wm[1])
+        if info.get("watermark"):                              # the movie channel's own badge, top left
+            x, y, width, opacity = MOVIE_MARK
+            wm = (Path(info["watermark"]),
+                  (f"[{next_idx}:v]format=rgba,scale={width}:-1:flags=lanczos,colorchannelmixer=aa={opacity:g}[wm]",
+                   f"overlay=x={x}:y={y}"))
         video = (f"{head};{wm[1][0]};[vs][wm]{wm[1][1]},{sub},format=yuv420p[v]" if wm
                  else f"{head};[vs]{sub},format=yuv420p[v]")
         if wm:

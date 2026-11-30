@@ -1,10 +1,11 @@
 {
   "version": 1,
-  "_note": "Movie batch: one Short per bucket, in this order. 'films' are English Wikipedia article titles (the facts come from the article). 'feeds' name entries of the top-level 'feeds' map. Edit freely.",
+  "_note": "Movie batch: one Short per bucket, in this order. Films come from the trend radar (clipper/movie_trends.py); the 'films' lists are used only when settings.catalog_fallback is true. 'feeds' name entries of the top-level 'feeds' map.",
   "settings": {
     "feed_hours": 96,
     "min_critics": 10,
-    "film_repeat_days": 60,
+    "catalog_fallback": false,
+    "angles": {"Dunkirk": {"note": "why the whole film feels like a ticking clock, through its sound (the ticking watch, the rising-tone illusion) and its pacing; not a summary. The hook itself must say it feels like a ticking clock or countdown.", "hook_words": "tick|clock|countdown"}},
     "not_footage": {"Joker": ["Folie"], "Dune": ["Part Two", "Part Three", "Prophecy"], "Godzilla Minus One": ["Minus Zero"], "Blade Runner": ["2049", "2099"]},
     "official_channels": [
       "Warner Bros.", "Universal Pictures", "Sony Pictures Entertainment", "Marvel Entertainment", "Walt Disney Studios",
@@ -31,7 +32,7 @@
       "name": "announcements_roundup",
       "badge": "COMING SOON",
       "feeds": ["Variety", "Deadline", "The Hollywood Reporter", "FirstShowing", "Collider"],
-      "keywords": "release date|sets .{0,40}release|to star|joins .{0,40}cast|to direct|first look|announce|in theaters",
+      "keywords": "release date|sets .{0,40}release|to star|joins .{0,40}cast|to direct|first look|teaser|announce|in theaters|casting",
       "films": []
     },
     {
@@ -70,7 +71,7 @@
       "name": "easter_eggs",
       "badge": "EASTER EGGS",
       "feeds": ["Screen Rant", "Collider", "FirstShowing", "The Hollywood Reporter", "Variety"],
-      "keywords": "easter egg|trailer (breakdown|details|reveals|teases)|hidden (detail|nod|reference)|callback|you (may have )?missed",
+      "keywords": "easter egg|post[- ]credits?|fan theor|trailer (breakdown|details|reveals|teases)|hidden (detail|nod|reference|clue)|callback|you (may have )?missed",
       "sections": ["Production", "References", "Cultural references", "Themes", "Influences"],
       "films": ["Deadpool & Wolverine", "Ready Player One (film)", "Spider-Man: No Way Home"]
     },

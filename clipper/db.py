@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS used_clips (
     dhash      TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS movie_history (
+    film       TEXT NOT NULL,                 -- normalized film title of a movie Short
+    angle      TEXT NOT NULL,                 -- its bucket
+    url        TEXT,                          -- the source article
+    hook       TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS news_topics (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     topics     TEXT NOT NULL,                 -- comma-separated topic keys of one made Short ('gta', 'elden ring')
@@ -498,6 +505,24 @@ def recent_used_clips(db_path: Path, since_utc: str) -> list[tuple[int, int]]:
     with connect(db_path) as conn:
         return [(int(r["ahash"], 16), int(r["dhash"], 16)) for r in conn.execute(
             "SELECT ahash, dhash FROM used_clips WHERE created_at >= ?", (since_utc,))]
+
+
+def add_movie_history(db_path: Path, rows: list[tuple[str, str, str, str]]) -> None:
+    """(film, angle, url, hook) of a made movie Short; kept after Reject / Mark Uploaded / clean."""
+    init_db(db_path)
+    with connect(db_path) as conn:
+        conn.executemany("INSERT INTO movie_history (film, angle, url, hook) VALUES (?, ?, ?, ?)", rows)
+
+
+def movie_history(db_path: Path) -> list[dict]:
+    """The history table plus every movie clip row still in the review database (failed ones excluded)."""
+    init_db(db_path)
+    with connect(db_path) as conn:
+        out = [dict(r) for r in conn.execute("SELECT film, angle, url, hook FROM movie_history")]
+        out += [{"film": "", "angle": r["handle"], "url": r["source_url"] or r["stream"] or "", "hook": r["hook"] or "",
+                 "folder": r["folder"]} for r in conn.execute(
+            "SELECT folder, handle, source_url, stream, hook FROM clips WHERE platform = 'movie' AND status != 'failed'")]
+    return out
 
 
 def news_urls_seen(db_path: Path, promo: bool = False) -> set[str]:

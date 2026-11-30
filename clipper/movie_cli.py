@@ -30,6 +30,8 @@ def add_parsers(sub) -> None:
         p.add_argument("--dry-run", action="store_true", help="write nothing but the printed result")
         p.add_argument("--max-seconds", type=float, default=58.0, help="length ceiling; never above 58")
         p.add_argument("--hook-bank", help="hook bank file (default data/hook_bank.json)")
+        p.add_argument("--film", help='this Wikipedia film article only, e.g. "Dunkirk (2017 film)" (needs --bucket)')
+        p.add_argument("--remake", action="store_true", help="allow repeating an earlier film / angle (with --film)")
     tts.add_argument("--voice-ref", help="voice sample for cloning (default [movie] voice_ref)")
     batch.add_argument("--max-renders", type=int, choices=[1], default=1, help="always 1 on this PC")
     batch.add_argument("--mute-source", action="store_true", help="source audio is always stripped; accepted for movie.bat")
@@ -62,13 +64,18 @@ def run(cfg: Config, args, log: logging.Logger) -> int:
                 print(f"--hook-bank must be {hookbank.bank_path(cfg)} (the dashboard counts there)")
                 return 2
         if args.command == "movie-tts":
+            if args.remake and not args.film:
+                print("--remake needs --film: the duplicate guard is never switched off for a whole batch")
+                return 2
             ref = expand_path(args.voice_ref) if args.voice_ref else None
-            queue = movie.run_tts(cfg, args.count, ref, args.bucket, args.dry_run, args.max_seconds, bank)
+            queue = movie.run_tts(cfg, args.count, ref, args.bucket, args.dry_run, args.max_seconds, bank,
+                                  args.film or "", args.remake)
             for name, why in queue["failed"]:
                 print(f"  NO SHORT for {name}: {why}")
             if args.dry_run:
                 for d in queue["drafts"]:
                     print(f"\n[{d['bucket']}] {d['title']}  (hook pattern {d['hook_pattern']})\n  {d['script']}")
+                    print(f"  AI {d['score']:g}  pre-score {d['pre_score']:g}  ({d['signals'].get('why', '')})")
                     for s in d["sources"]:
                         print(f"  source: {s['outlet']} {s['link']}")
                     if d["mature"]:

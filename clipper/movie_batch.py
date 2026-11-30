@@ -61,11 +61,13 @@ def interleave(clips: list, stills: list) -> list:
 
 
 # ------------------------------------------------------------------ visuals
-def good_still(path: Path) -> bool:
+def good_still(path: Path, colour: bool = False) -> bool:
     """A widescreen picture that is not a title card (posters are tall; save_picture already refused low-res ones)."""
     import cv2
     img = cv2.imread(str(path))
-    return img is not None and img.shape[1] >= img.shape[0] * 1.3 and not movie_frame.is_title_card(img)
+    if img is None or img.shape[1] < img.shape[0] * 1.3 or movie_frame.is_title_card(img):
+        return False
+    return not (colour and movie_frame.is_monochrome(img))     # a black-and-white photo is not from a colour film
 
 
 def unwanted_for(wl: dict, draft: Draft, film: str):
@@ -105,7 +107,7 @@ def collect_clips(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int) 
             if movie_frame.mostly_title_card(movie_frame.video_frames(Path(clip["file"]))):
                 log.info("movie: dropped a title-card clip")
                 continue
-            if movie_frame.fades_to_black(movie_frame.video_frames(Path(clip["file"]), movie_frame.SHOWN)):
+            if movie_frame.has_black_frames(Path(clip["file"])):
                 log.info("movie: dropped a clip that goes black")
                 continue
             dest = folder / f"news_video_{len(out) + 1}.mp4"
@@ -126,10 +128,12 @@ def collect_stills(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int,
     timeout = float(cfg.news["image_timeout"])
     out: list[dict] = []
     main = draft.sources[0]
+    colour = int(draft.year or 0) >= 1980                     # e.g. real 1940 photographs turn up for a war film
+    usable = lambda path: good_still(path, colour)
     if not main.film and len(draft.films) == 1:
         try:
             story = Story(1, main.outlet, main.title, "", main.link, main.published or datetime.now())
-            out = [{**f, "kind": "article"} for f in fetch_news_images(story, folder, timeout, 8) if good_still(f["file"])]
+            out = [{**f, "kind": "article"} for f in fetch_news_images(story, folder, timeout, 8) if usable(f["file"])]
         except Exception:
             log.exception("movie: article pictures failed (ignored)")
     for i, film in enumerate(draft.films):
@@ -140,14 +144,20 @@ def collect_stills(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int,
         extra = imagesearch.fetch_topic_images(film, folder, cfg.data_dir / "image_cache" / "movies", want, known,
                                                100 + len(out), timeout, suffixes=STILL_SUFFIXES, max_downloads=need * 3,
                                               unwanted=either(unwanted_for(wl, draft, film), NOT_A_STILL.search),
-                                              accept=good_still)
+                                              accept=usable)
         out += [{**f, "kind": "topic"} for f in extra]
     if len(out) < need:
-        out += [f for f in clip_frames(clips, folder, [v["file"] for v in out], need - len(out)) if good_still(f["file"])]
+        out += [f for f in clip_frames(clips, folder, [v["file"] for v in out], need - len(out)) if usable(f["file"])]
     return out
 
 
 # ------------------------------------------------------------------ one Short
+def hook_seconds(words: list) -> float:
+    """How long the big hook stays: until its sentence has been spoken, 2-4 s. After that the frame is clear."""
+    end = next((w[1] for w in words if str(w[2]).rstrip('"\'').endswith((".", "?", "!"))), 3.0)
+    return round(min(max(end + 0.2, 2.0), 4.0), 2)
+
+
 def new_folder(cfg: Config, bucket: str) -> Path:
     """data/clips/movie-<bucket>-<YYYYMMDD-HHMMSS>/ (a number is added if that exists)."""
     base = f"{PLATFORM}-{bucket.replace('_', '-')}-{datetime.now():%Y%m%d-%H%M%S}"
@@ -172,7 +182,7 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
     main = draft.sources[0]
     folder = new_folder(cfg, draft.bucket)
     db.add_clip(cfg.database, PLATFORM, draft.bucket, folder.name, stream=main.link, lang="en", moment_kind="movie",
-                moment_at=datetime.now().isoformat(timespec="seconds"),
+                moment_at=datetime.now().isoformat(timespec="seconds"), pre_score=draft.pre_score,
                 source_url=None if main.film else main.link)
     try:
         shutil.copyfile(item_dir / "voiceover.wav", folder / "voiceover.wav")
@@ -189,12 +199,13 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
             stills = collect_stills(cfg, wl, draft, folder, need - len(clips) + 2, clips)
             mode, n_clips, n_stills = plan_cuts(total, len(clips), len(stills))
         shown_clips, shown_stills = clips[:n_clips], stills[:n_stills]
-        visuals = interleave(movie_frame.face_first([c["file"] for c in shown_clips]), [s["file"] for s in shown_stills])
+        visuals = movie_frame.face_first(interleave([c["file"] for c in shown_clips], [s["file"] for s in shown_stills]))
         track = choose_music(cfg, folder.name)
         info = {"hook": draft.hook, "headline": draft.headline, "kind": "news", "outlet": main.outlet.split(" (")[0],
                 "title": draft.title, "images": visuals, "music": track, "lang": "en", "subjects": draft.films,
                 "badge": draft.badge, "voice_file": "voiceover.wav", "exact_cuts": True,
-                "framing": "focus", "watermark": movie_frame.channel_mark(
+                "framing": "focus", "layout": "movie", "hard_cuts": True,
+                "hook_seconds": hook_seconds(words), "watermark": movie_frame.channel_mark(
                     expand_path(str(movie.settings(cfg)["watermark_file"])), str(movie.settings(cfg)["channel_name"])),
                 "crops": {str(c["file"]): movie_frame.clip_filter(c["file"]) for c in shown_clips}}
         if movie.settings(cfg)["render_on"] == "runpod":
@@ -219,12 +230,13 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
             lines.append(music["attribution"])
         analysis = {
             "post": True, "status": "edited", "autopost": False, "needs_human_review": True,
-            "score": None, "banger": False, "sensitive": draft.sensitive, "sensitive_reason": draft.sensitive_reason,
+            "score": draft.score, "reason": draft.score_reason, "banger": False, "sensitive": draft.sensitive, "sensitive_reason": draft.sensitive_reason,
             "start": 0.0, "end": round(dur, 2), "title": draft.title, "hook": draft.hook.upper(), "meme_caption": [],
             "tags": draft.tags, "hashtags": draft.hashtags, "description": draft.description,
             "description_full": "\n".join([*lines, credit]), "credit_line": credit,
             "movie": {"bucket": draft.bucket, "films": draft.films, "headline": main.title, "script": draft.script,
                       "voice": data["voice"], "critics": draft.critics, "mature": draft.mature,
+                      "signals": draft.signals, "pre_score": draft.pre_score, "ai_score": draft.score,
                       "sources": [{"outlet": s.outlet, "url": s.link} for s in draft.sources]},
             "news": {"headline": "" if main.film else main.title},
             "music": ({"title": music["title"], "file": music["file"], "attribution": music.get("attribution")}
@@ -309,6 +321,17 @@ def run_batch(cfg: Config, count: int, only: list[str] | None = None, dry_run: b
 
 
 # ------------------------------------------------------------------ stage 3
+def black_stretches(cfg: Config, clip: Path) -> list[float]:
+    """Where the finished Short's picture is black for 0.1 s or more (the text on top does not hide it)."""
+    from .render import _ffmpeg_out, _slot
+    if not clip.is_file():
+        return []
+    with _slot(cfg):
+        _, out = _ffmpeg_out(cfg, ["-i", clip, "-an", "-vf", "crop=iw:ih*0.2:0:ih*0.3,blackdetect=d=0.1:pix_th=0.08",
+                                   "-f", "null", "-"], timeout=300)
+    return [float(x) for x in re.findall(r"black_start:([\d.]+)", out)]
+
+
 def check_short(cfg: Config, folder: Path) -> list[str]:
     """Problems of one finished movie Short ([] = passed)."""
     from .worker import probe_duration
@@ -317,6 +340,8 @@ def check_short(cfg: Config, folder: Path) -> list[str]:
     except (OSError, ValueError):
         return ["analysis.json is missing or unreadable"]
     problems = qa.check(cfg, folder / "clip.mp4", analysis.get("description_full", ""))
+    for at in black_stretches(cfg, folder / "clip.mp4"):
+        problems.append(f"black picture at {at:.1f}s")
     try:
         seconds = probe_duration(cfg, folder / "clip.mp4")
         if seconds >= MAX_SECONDS:

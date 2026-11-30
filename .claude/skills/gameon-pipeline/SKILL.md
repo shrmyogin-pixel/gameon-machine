@@ -133,7 +133,14 @@ Movie Shorts only; every gaming rule above is unchanged.
 - Channel: CinemaSpark (its own text watermark, `assets/cinemaspark.png`); gaming Shorts keep the Game On mark.
 - Framing (`movie_frame.py`): full-bleed 9:16, no bars, face or action in the upper middle, slow pan / zoom. Title
   cards, tall posters, interviews and featurettes are rejected. Captions and pill do not move.
-- Hooks: casual-fan curiosity, twist or reaction in the first 2 s; encyclopedia openings are refused (`movie.DRY`).
+- Films come from the trend radar (`movie_trends.py`): Wikipedia page views, Netflix Top 10, US box office, trade
+  feeds, trailer view counts. No social networks. `catalog_fallback` is false: nothing trending = slot skipped.
+- Scores: AI = the writer's 0-10; pre-score = velocity 3 + recency 2.5 + buzz 2.5 + hook 2.
+- Never repeat film + bucket, source article or hook (`movie.duplicate_of`; history table in the database). Only
+  `--film X --remake` overrides, by hand.
+- Layout: hook title only while it is spoken (2-4 s), bottom edge y=1385 with no captions under it; captions y=1290; `Source:` bottom-left y=1448; CinemaSpark badge
+  top-left; hard cuts; no black frames. Movie clips never take a gaming posting slot by themselves.
+- Hooks: 5-9 words, casual-fan curiosity, twist or reaction in the first 2 s; encyclopedia openings are refused (`movie.DRY`).
 - Footage: official studio / distributor channels in the movie watchlist, or own recordings in `assets/movies/`.
 - Facts only from RSS articles or English Wikipedia (credited, CC BY-SA). Source check before voiceover.
   critic_consensus needs 10-20 critics named in the source (`min_critics`); audience_split needs a critics' aggregate
