@@ -121,6 +121,27 @@ These are fixed. Change one only when the user explicitly asks for that change; 
 - **Reject** and **Mark Uploaded** delete the clip folder immediately (`lifecycle.discard`), after the story is
   recorded so it is never made again. Copies in `data/exports` are never touched.
 
+## Movie mode (`movie.bat`, `movie9.bat`)
+Movie Shorts only; every gaming rule above is unchanged.
+- `movie.bat` = 3 Shorts, `movie.bat 9` / `all` / `full` = 9, `movie.bat N` (1-9), `--bucket NAME`, `--dry-run`.
+  Order: doctor, `movie-tts` (every voiceover), `movie-batch` (renders, below-normal, one at a time), `movie-qa`.
+- Nine buckets, one Short each per batch (`config/movie_watchlist.json`): announcements_roundup, critic_consensus,
+  audience_split, micro_essay, global_cinema, aged_audit, easter_eggs, ending_explained, box_office_news.
+- Under 58 s (`movie.MAX_SECONDS`), 1080x1920, same encoder, captions and yellow pill (pill words per bucket).
+- Source video audio is always stripped; sound is the voiceover and the credited music bed.
+- 10+ muted clips with cuts of 2-3.5 s (stills may pad), or 20+ stills; otherwise the slot is skipped.
+- Footage: official studio / distributor channels in the movie watchlist, or own recordings in `assets/movies/`.
+- Facts only from RSS articles or English Wikipedia (credited, CC BY-SA). Source check before voiceover.
+  critic_consensus needs 10-20 critics named in the source (`min_critics`); audience_split needs a critics' aggregate
+  and an audience measure. A slot that cannot meet its rule is skipped, never padded.
+- Each slot follows its own pattern from `data/hook_bank.json` (movie patterns are appended, nothing else is changed);
+  no two hooks in a batch open the same way.
+- `voices/my_voice.wav` (not in git) is cloned only when `[movie] voice_clone_command` is set; else edge-tts.
+- Footage and stills never from another entry of the franchise; no stock-agency previews; letterbox bars cropped.
+- RunPod (`pod/README.md`) makes only the voiceover. The helper never creates, starts or stops a Pod.
+- Mature footage (gore / sexual content) is tagged on the dashboard, not skipped. No promo, deals or affiliate links.
+  `autopost = false`.
+
 ## Before committing
 ```
 .venv\Scripts\python.exe -m unittest discover tests

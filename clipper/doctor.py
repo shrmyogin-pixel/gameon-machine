@@ -177,6 +177,18 @@ def check_watchlist(cfg: Config) -> None:
            else "data/hook_bank.json missing or invalid; no hook patterns")
 
 
+def check_movie(cfg: Config) -> None:
+    from . import movie
+    from .config import expand_path
+    try:
+        wl = movie.load_watchlist()
+        record(OK, "movie watchlist", f"{len(wl['buckets'])} buckets, {len(wl['hook_patterns'])} hook patterns")
+    except movie.MovieError as exc:
+        record(FAIL, "movie watchlist", str(exc))
+    mode, why = movie.voice_plan(cfg, expand_path(str(movie.settings(cfg)["voice_ref"])))
+    record(OK if mode == "clone" else WARN, "movie voice", f"cloned from {why}" if mode == "clone" else f"edge-tts: {why}")
+
+
 def run_doctor(cfg: Config, deep: bool = False) -> int:
     print("gameon-clipper doctor\n")
     checks = [
@@ -188,6 +200,7 @@ def run_doctor(cfg: Config, deep: bool = False) -> int:
         lambda: check_files_and_data(cfg),
         lambda: check_news_and_watermark(cfg),
         lambda: check_watchlist(cfg),
+        lambda: check_movie(cfg),
     ]
     for check in checks:  # one broken check must not stop the others
         try:

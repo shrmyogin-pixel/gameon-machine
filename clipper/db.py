@@ -398,7 +398,7 @@ def count_accepted_since(db_path: Path, since_utc: str, news: bool | None = None
     if news is True:
         sql += " AND platform = 'news' AND COALESCE(moment_kind, '') != 'promo'"
     elif news is False:
-        sql += " AND platform != 'news'"
+        sql += " AND platform NOT IN ('news', 'movie')"
     with connect(db_path) as conn:
         return conn.execute(sql, (since_utc,)).fetchone()["n"]
 

@@ -81,6 +81,12 @@ def looks_like_ui(*blobs: str) -> bool:
     return bool(UI_HIT.search(" ".join(b for b in blobs if b)))
 
 
+# stock and photo agencies serve watermarked previews of pictures nobody here has licensed
+STOCK = re.compile(r"alamy|bridgeman|getty\s?images|shutterstock|dreamstime|istock|depositphotos|123rf|agefotostock|"
+                   r"adobe\s?stock|stock\.adobe|imago-?images|mediastorehouse|album-online|granger|everett\s?collection|"
+                   r"stock\s?photo", re.I)
+
+
 # ------------------------------------------------------------------ validation
 def validate_image(data: bytes) -> tuple[int, int] | None:
     """-> (width, height) when PIL can fully decode `data` as a picture of a sensible size and shape, else None."""
@@ -151,7 +157,8 @@ def search_commons(query: str, limit: int = 10, timeout: float = 15.0) -> list[d
 
 # ------------------------------------------------------------------ the whole hunt
 def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, known_hashes: list,
-                       start_n: int, timeout: float = 15.0) -> list[dict]:
+                       start_n: int, timeout: float = 15.0, suffixes: tuple | None = None,
+                       max_downloads: int = MAX_DOWNLOADS, unwanted=None) -> list[dict]:
     """Up to `need` validated, distinct, topic-matched pictures saved as folder/news_image_<start_n..>.jpg.
 
     -> [{'file', 'url', 'source': 'cache' | 'ddgs' | 'commons', 'width', 'height'}]. Never raises."""
@@ -189,7 +196,7 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
         tried: set[str] = set()
 
         def full() -> bool:
-            return len(kept) >= need or downloads >= MAX_DOWNLOADS or time.monotonic() > deadline
+            return len(kept) >= need or downloads >= max_downloads or time.monotonic() > deadline
 
         def take(hit: dict) -> bool:
             """Download and keep one search hit; True when it became one of the pictures."""
@@ -200,6 +207,9 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
             tried.add(url)
             too_small = hit["width"] and hit["height"] and not big_enough(hit["width"], hit["height"])
             if too_small or not relevant(topic, hit["title"], hit["page"], url):
+                return False
+            if unwanted and (STOCK.search(f"{hit['title']} {hit['page']} {url}")
+                             or unwanted(f"{hit['title']} {hit['page']} {url}")):
                 return False
             if looks_like_ui(hit["title"], url):                 # store / price / menu screenshots are not game art
                 return False
@@ -231,7 +241,7 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
                 probe.unlink(missing_ok=True)
 
         reserve: list[dict] = []
-        for suffix in SUFFIXES:                            # 2. search, best query first, a few pictures from each
+        for suffix in suffixes or SUFFIXES:                # 2. search, best query first, a few pictures from each
             if full():
                 break
             query = f"{topic} {suffix}"

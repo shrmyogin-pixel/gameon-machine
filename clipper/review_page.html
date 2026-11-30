@@ -195,6 +195,7 @@ function card(clip) {
   const openBtn = h("button", { class: "openfolder", title: "Show this file in Windows File Explorer", onclick: async () => {
     try { await api("/api/clips/" + clip.id + "/open", {}); } catch (e) { toast(e.message, true); } } }, "📂 Open Folder");
   const mature = clip.mature_flag && clip.mature_flag !== "unchecked" ? clip.mature_flag : "";
+  const matureTag = clip.platform === "movie" ? "MATURE CONTENT: GORE OR SEXUAL CONTENT" : "MATURE / STEAM FLAG: GORE OR SEXUAL CONTENT";
   const root = h("article", { class: "card" + (mature ? " mature" : "") + (clip.sensitive ? " sensitive" : "") + (clip.status === "approved" ? " approved" : ""),
     "data-id": clip.id });
   const buttons = [];
@@ -276,8 +277,8 @@ function card(clip) {
   }
   root.append(media);
   if (mature) root.append(h("div", { class: "row" },
-    h("span", { class: "badge mature" }, "⚠ MATURE / STEAM FLAG: GORE OR SEXUAL CONTENT")),
-    h("div", { class: "warn" }, "Steam flags " + mature + ". Watch the whole Short before approving."));
+    h("span", { class: "badge mature" }, "⚠ " + matureTag)),
+    h("div", { class: "warn" }, (clip.platform === "movie" ? "Reason: " : "Steam flags ") + mature + ". Watch the whole Short before approving."));
   else if (clip.mature_flag === "unchecked") root.append(h("div", { class: "note" },
     "Steam content flags could not be checked for this Short."));
 
@@ -287,6 +288,7 @@ function card(clip) {
     status,
     clip.banger ? h("span", { class: "badge banger" }, "🔥 banger") : null,
     clip.platform === "news" ? h("span", { class: "badge news" }, "news") : null,
+    clip.platform === "movie" ? h("span", { class: "badge news" }, "movie") : null,
     clip.route_platform ? h("span", { class: "badge " + (clip.route_platform === "youtube" ? "route-youtube" : "route-other"),
       title: clip.route_at || "" }, "→ " + clip.route_platform + (clip.route_slot ? " · " + clip.route_slot : "")) : null,
     clip.sensitive ? h("span", { class: "badge sens" }, "⚠ sensitive") : h("span", { class: "badge clean" }, "not sensitive")));
@@ -314,7 +316,7 @@ function card(clip) {
   if (clip.local_path) root.append(h("div", { class: "localpath", title: "Where this file is on your PC" }, clip.local_path));
   const canReview = clip.can_review;
   const s = clip.status;
-  const cautions = [mature ? "MATURE / STEAM FLAG: GORE OR SEXUAL CONTENT (" + mature + ")" : "",
+  const cautions = [mature ? matureTag + " (" + mature + ")" : "",
     clip.sensitive ? "This clip was flagged sensitive:\n" + (clip.sensitive_reason || "") : ""].filter(Boolean);
   const approveAsk = cautions.length ? cautions.join("\n\n") + "\n\nApprove anyway?" : null;
   root.append(h("div", { class: "buttons" }, saveBtn, clip.local_path ? openBtn : null,

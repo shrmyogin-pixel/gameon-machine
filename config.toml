@@ -83,6 +83,17 @@ width = 170                        # pixels on the 1080x1920 frame
 margin = 36
 corner = "left"                    # "left" or "right"; bottom, above the y=1450 safe-zone line
 
+# ---- Movie Shorts: movie.bat (sources and buckets are in config/movie_watchlist.json) ----
+[movie]
+voice_ref = "voices/my_voice.wav"    # your voice sample (kept out of git)
+# Voice cloning runs only if you set a program here; {ref}, {text_file} and {out} (a .wav) are filled in. [] = edge-tts.
+# Example: voice_clone_command = ['C:\voice\clone.exe', "--ref", "{ref}", "--text-file", "{text_file}", "--out", "{out}"]
+# RunPod GPU cloning: see pod/README.md for the line to put here.
+voice_clone_command = []
+voice_clone_timeout = 900
+script_min_words = 105               # about 40-52 seconds spoken; a movie Short is always under 58 seconds
+script_max_words = 135
+
 # ---- Breaking News Engine: python -m clipper news (feeds come from the [[feeds]] list below) ----
 [news]
 hours = 12                         # only stories newer than this

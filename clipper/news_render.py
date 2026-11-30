@@ -63,7 +63,7 @@ def build_news_ass(info: dict, words: list, dur: float) -> str:
     n = len(words_of(hook))
     hook_size = 118 if n <= 5 else 104 if n <= 8 else 90
     subject = (info.get("subjects") or [info.get("headline") or info["hook"]])[0]
-    kicker = badge_label(info.get("bucket", ""), info.get("kind", "news"), subject)
+    kicker = info.get("badge") or badge_label(info.get("bucket", ""), info.get("kind", "news"), subject)
     source = _ass_text(mask(f"Source: {info['outlet']}"))
     total = dur + TAIL_SECONDS
     header = f"""[Script Info]
@@ -213,9 +213,10 @@ def is_video(path: Path) -> bool:
     return Path(path).suffix.lower() == ".mp4"
 
 
-def video_chain(i: int, frames: int) -> str:
+def video_chain(i: int, frames: int, crop: str = "") -> str:
     """A gameplay / trailer clip as one segment: a square crop of the footage over a blurred fill of itself."""
-    return (f"[{i}:v]fps={FPS},tpad=stop_mode=clone:stop_duration=3,trim=end_frame={frames},setpts=PTS-STARTPTS,"
+    trim_bars = f"{crop}," if crop else ""
+    return (f"[{i}:v]{trim_bars}fps={FPS},tpad=stop_mode=clone:stop_duration=3,trim=end_frame={frames},setpts=PTS-STARTPTS,"
             f"split[va{i}][vb{i}];[va{i}]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=8:2,"
             f"scale={W}:{H}[bg{i}];[vb{i}]scale={W}:{W}:force_original_aspect_ratio=increase,crop={W}:{W}[fg{i}];"
             f"[bg{i}][fg{i}]overlay=0:(H-h)/2,setsar=1,format=yuv420p,settb=AVTB[z{i}]")
@@ -244,9 +245,9 @@ def usable_pictures(files) -> list[Path]:
 def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visuals: list[Path], track: dict | None) -> dict:
     from . import music as music_lib
     from .worker import probe_duration
-    mp3 = folder / "voiceover.mp3"
+    mp3 = folder / info.get("voice_file", "voiceover.mp3")
     if not mp3.is_file():
-        raise RenderError("voiceover.mp3 is missing")
+        raise RenderError(f"{mp3.name} is missing")
     total = dur + TAIL_SECONDS
     ass = folder / "captions.ass"
     scrim = folder / "scrim.png"
@@ -258,7 +259,9 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
     if not visuals:
         raise RenderError("no usable real picture to show (placeholders are not allowed)")
     dense = info.get("dense")
-    if dense:                                                  # every visual once, equal time each
+    if info.get("exact_cuts"):                                 # movie Shorts: the caller chose the visuals
+        segs = [(i, total / len(visuals)) for i in range(len(visuals))]
+    elif dense:                                                # every visual once, equal time each
         floor = DENSE_VIDEOS if dense == "video" else DENSE_PHOTOS
         n = dense_count(total, len(visuals), dense)
         if n < floor:
@@ -279,8 +282,8 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
             # each picture runs a little past its cut so the next one can fade/slide in over it
             n = round((seconds + (xf if i < k - 1 else 0.0)) * FPS)
             if is_video(visuals[vi]):
-                args += ["-i", visuals[vi]]
-                chains.append(video_chain(i, n))
+                args += ["-an", "-i", visuals[vi]]                  # source audio is never even decoded
+                chains.append(video_chain(i, n, (info.get("crops") or {}).get(str(visuals[vi]), "")))
                 continue
             anchors = (0.5, 0.3, 0.7, 0.45, 0.6)
             vis = prep_visual(visuals[vi], folder / f"visual_{i}.jpg", anchors[(seed + i) % len(anchors)])

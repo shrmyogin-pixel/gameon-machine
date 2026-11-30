@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "_note": "Movie batch: one Short per bucket, in this order. 'films' are English Wikipedia article titles (the facts come from the article). 'feeds' name entries of the top-level 'feeds' map. Edit freely.",
+  "settings": {
+    "feed_hours": 96,
+    "min_critics": 10,
+    "film_repeat_days": 60,
+    "not_footage": {"Joker": ["Folie"], "Dune": ["Part Two", "Part Three", "Prophecy"], "Godzilla Minus One": ["Minus Zero"], "Blade Runner": ["2049", "2099"]},
+    "official_channels": [
+      "Warner Bros.", "Universal Pictures", "Sony Pictures Entertainment", "Marvel Entertainment", "Walt Disney Studios",
+      "Pixar", "Star Wars", "DC", "Paramount Pictures", "A24", "Netflix", "Prime Video", "Apple TV", "Lionsgate Movies",
+      "20th Century Studios", "Searchlight Pictures", "Focus Features", "NEON", "MUBI", "GKIDS Films", "Crunchyroll",
+      "TOHO MOVIE", "CJ ENM Movie", "SHOWBOX", "Yash Raj Films", "Dharma Productions", "T-Series", "Zee Studios",
+      "Hombale Films", "Mythri Movie Makers", "DVV Entertainment", "Legendary", "Amazon MGM Studios", "Angel Studios"
+    ]
+  },
+  "feeds": {
+    "Variety": "https://variety.com/v/film/feed/",
+    "Deadline": "https://deadline.com/v/film/feed/",
+    "The Hollywood Reporter": "https://www.hollywoodreporter.com/c/movies/feed/",
+    "IndieWire": "https://www.indiewire.com/c/film/feed/",
+    "Collider": "https://collider.com/feed/category/movie-news/",
+    "Screen Rant": "https://screenrant.com/feed/movie-news/",
+    "FirstShowing": "https://www.firstshowing.net/feed/",
+    "Koimoi": "https://www.koimoi.com/feed/",
+    "Bollywood Hungama": "https://www.bollywoodhungama.com/rss/news.xml",
+    "Soompi": "https://www.soompi.com/feed"
+  },
+  "buckets": [
+    {
+      "name": "announcements_roundup",
+      "badge": "COMING SOON",
+      "feeds": ["Variety", "Deadline", "The Hollywood Reporter", "FirstShowing", "Collider"],
+      "keywords": "release date|sets .{0,40}release|to star|joins .{0,40}cast|to direct|first look|announce|in theaters",
+      "films": []
+    },
+    {
+      "name": "critic_consensus",
+      "badge": "CRITICS SAY",
+      "sections": ["Critical response", "Critical reception"],
+      "films": ["Dune: Part Two", "Sinners (2025 film)", "Oppenheimer (film)", "The Substance", "Anora", "Barbie (film)", "Poor Things (film)", "The Brutalist", "Star Wars: The Last Jedi", "Joker (2019 film)", "Babylon (2022 film)", "Don't Look Up", "Tenet (film)", "Megalopolis"]
+    },
+    {
+      "name": "audience_split",
+      "badge": "CRITICS VS FANS",
+      "sections": ["Critical response", "Critical reception", "Audience response", "Audience reception", "Box office"],
+      "films": ["Hereditary (film)", "Mother!", "Uncut Gems", "Megalopolis", "Star Wars: The Last Jedi", "The Witch (2015 film)", "It Comes at Night"]
+    },
+    {
+      "name": "micro_essay",
+      "badge": "FILM CRAFT",
+      "sections": ["Cinematography", "Filming", "Editing", "Music", "Sound", "Sound design", "Production", "Visual style"],
+      "films": ["1917 (2019 film)", "Mad Max: Fury Road", "Whiplash (2014 film)", "Dunkirk (2017 film)", "Blade Runner 2049", "The Zone of Interest (film)", "No Country for Old Men"]
+    },
+    {
+      "name": "global_cinema",
+      "badge": "WORLD CINEMA",
+      "feeds": ["Koimoi", "Bollywood Hungama", "Soompi"],
+      "keywords": "\\b(film|movie)\\b.{0,80}(release|box office|premiere|trailer|opens|festival)|(release|box office|premiere|trailer|opens).{0,80}\\b(film|movie)\\b",
+      "sections": ["Premise", "Production", "Release", "Box office", "Critical response"],
+      "films": ["Godzilla Minus One", "RRR", "Parasite (2019 film)", "The Boy and the Heron", "Exhuma", "All We Imagine as Light", "12th Fail"]
+    },
+    {
+      "name": "aged_audit",
+      "badge": "LOOKING BACK",
+      "sections": ["Development", "Writing", "Casting", "Production", "Box office", "Critical response", "Legacy", "Reassessment"],
+      "films": ["Blade Runner", "The Thing (1982 film)", "Back to the Future", "Iron Man (2008 film)", "Fight Club", "Jaws (film)"]
+    },
+    {
+      "name": "easter_eggs",
+      "badge": "EASTER EGGS",
+      "feeds": ["Screen Rant", "Collider", "FirstShowing", "The Hollywood Reporter", "Variety"],
+      "keywords": "easter egg|trailer (breakdown|details|reveals|teases)|hidden (detail|nod|reference)|callback|you (may have )?missed",
+      "sections": ["Production", "References", "Cultural references", "Themes", "Influences"],
+      "films": ["Deadpool & Wolverine", "Ready Player One (film)", "Spider-Man: No Way Home"]
+    },
+    {
+      "name": "ending_explained",
+      "badge": "ENDING SPOILERS",
+      "sections": ["Plot", "Themes", "Ending", "Interpretations", "Analysis"],
+      "films": ["Inception", "Shutter Island (film)", "The Prestige (film)", "Get Out", "Arrival (film)", "Sinners (2025 film)", "Tenet (film)"]
+    },
+    {
+      "name": "box_office_news",
+      "badge": "BOX OFFICE",
+      "feeds": ["Variety", "Deadline", "The Hollywood Reporter", "Collider", "Koimoi"],
+      "keywords": "box office|opening weekend|grosses|crosses \\$|milestone|delayed|pushed back|moves to 20|joins .{0,40}cast|cast as",
+      "films": []
+    }
+  ],
+  "hook_patterns": [
+    {"id": "mv_announce_01", "bucket": "announcements_roundup", "pattern": "[Number] movies just locked in plans, and [film] leads them"},
+    {"id": "mv_announce_02", "bucket": "announcements_roundup", "pattern": "Your next watchlist starts with [film] and [number] more movies"},
+    {"id": "mv_critics_01", "bucket": "critic_consensus", "pattern": "Critics praised [film], but one complaint keeps coming back"},
+    {"id": "mv_critics_02", "bucket": "critic_consensus", "pattern": "Why did critics argue over [film]'s [element]?"},
+    {"id": "mv_split_01", "bucket": "audience_split", "pattern": "[Film] won over critics, so why did audiences hate it?"},
+    {"id": "mv_split_02", "bucket": "audience_split", "pattern": "Critics and audiences watched [film] and saw two different movies"},
+    {"id": "mv_craft_01", "bucket": "micro_essay", "pattern": "The [lighting/editing/framing/sound] trick in [film] you never noticed"},
+    {"id": "mv_craft_02", "bucket": "micro_essay", "pattern": "Why does [film] feel so [effect]? Watch the [technique]"},
+    {"id": "mv_global_01", "bucket": "global_cinema", "pattern": "The [country] movie [film] is one you should not miss"},
+    {"id": "mv_global_02", "bucket": "global_cinema", "pattern": "Why is everyone outside [country] hearing about [film] now?"},
+    {"id": "mv_aged_01", "bucket": "aged_audit", "pattern": "[Film] almost looked nothing like the movie you know"},
+    {"id": "mv_aged_02", "bucket": "aged_audit", "pattern": "[Film] was doubted at release. Does that verdict hold up?"},
+    {"id": "mv_eggs_01", "bucket": "easter_eggs", "pattern": "[Film] hid a detail you probably missed in plain sight"},
+    {"id": "mv_eggs_02", "bucket": "easter_eggs", "pattern": "Pause [film] here and look at what is hiding"},
+    {"id": "mv_ending_01", "bucket": "ending_explained", "pattern": "What really happened at the end of [film]?"},
+    {"id": "mv_ending_02", "bucket": "ending_explained", "pattern": "[Film]'s last scene changes everything you just watched"},
+    {"id": "mv_boxoffice_01", "bucket": "box_office_news", "pattern": "[Film] just hit a [milestone] almost nobody saw coming"},
+    {"id": "mv_boxoffice_02", "bucket": "box_office_news", "pattern": "[Film]'s plans just changed, and here is why it matters"}
+  ]
+}

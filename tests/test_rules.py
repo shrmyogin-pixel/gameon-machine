@@ -15,6 +15,14 @@ class LockedPipelineRules(unittest.TestCase):
         self.assertEqual(cfg.render["max_renders"], 1)
         self.assertFalse(cfg.raw["general"]["autopost"])
 
+    def test_movie_mode(self):
+        from clipper import movie, movie_batch
+        self.assertEqual(movie.MAX_SECONDS, 58.0)
+        self.assertEqual((movie_batch.MIN_CLIPS, movie_batch.MIN_STILLS, movie_batch.CUT_MAX), (10, 20, 3.5))
+        wl = movie.load_watchlist()
+        self.assertEqual([b["name"] for b in wl["buckets"]], list(movie.BUCKET_NAMES))
+        self.assertGreaterEqual(wl["settings"]["min_critics"], 10)
+
     def test_video_comes_from_official_publishers_only(self):
         from clipper import videosearch as v
         cfg = load_config()

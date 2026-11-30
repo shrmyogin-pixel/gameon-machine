@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from . import movie_cli
 from .config import load_config
 from .db import init_db
 from .doctor import run_doctor
@@ -71,6 +72,12 @@ def main(argv: list[str] | None = None) -> int:
     rv = sub.add_parser("review", help="start the local review dashboard (http://127.0.0.1:8765, localhost only)")
     rv.add_argument("--port", type=int, default=8765, help="port to listen on (default 8765)")
     rv.add_argument("--no-browser", action="store_true", help="do not open the browser automatically")
+    movie_cli.add_parsers(sub)
+    rp = sub.add_parser("runpod", help="RunPod voice cloning for movie mode (never creates or starts a Pod)")
+    rp.add_argument("action", choices=["check", "push-worker", "voice"])
+    rp.add_argument("--ref", help="voice sample .wav")
+    rp.add_argument("--text-file", help="script to speak")
+    rp.add_argument("--out", help=".wav to write")
     args = parser.parse_args(argv)
     if args.command == "news":
         if args.all_niches and args.topic:
@@ -86,6 +93,11 @@ def main(argv: list[str] | None = None) -> int:
     log = setup_logging(cfg.log_file)
 
     try:
+        if args.command == "runpod":
+            from . import runpod_helper
+            return runpod_helper.run(args)
+        if args.command in movie_cli.COMMANDS:
+            return movie_cli.run(cfg, args, log)
         if args.command == "doctor":
             return run_doctor(cfg, deep=args.deep)
         if args.command == "watch":

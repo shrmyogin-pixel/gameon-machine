@@ -19,6 +19,7 @@ import logging
 import re
 import shutil
 import urllib.parse
+from datetime import date
 from pathlib import Path
 
 from . import creators, newsimage
@@ -88,6 +89,16 @@ def title_matches(topic: str, title: str, channel: str = "") -> bool:
     return not re.search(rf"\b{re.escape(_name(topic))} (?:\d{{1,2}}|ii|iii|iv|v|vi)\b", _name(title))
 
 
+def other_film(film: str, title: str, year: str = "", avoid: list | tuple = ()) -> bool:
+    """True when a title names another entry of the franchise: "Blade Runner 2049" / "Blade Runner 2099" for the 1982
+    "Blade Runner", a later part, or a word listed in `avoid` (sequels without a number). The film's own year is fine
+    (this year and next when it is unknown)."""
+    name, text = _name(film), _name(title)
+    own = {year} if year else {str(date.today().year), str(date.today().year + 1)}
+    after = re.findall(rf"\b{re.escape(name)} (\d{{1,4}}|ii|iii|iv|vi|part \w+|chapter \w+)\b", text)
+    return any(a not in own for a in after) or any(re.search(rf"\b{re.escape(_name(w))}\b", text) for w in avoid)
+
+
 # ------------------------------------------------------------------ sources
 def own_sources(topic: str, root: Path) -> list[dict]:
     folder = root / topic_slug(topic)
@@ -98,6 +109,8 @@ def own_sources(topic: str, root: Path) -> list[dict]:
 
 
 def queries(topic: str, kind: str) -> list[str]:
+    if kind == "movie":
+        return [f"{topic} official trailer", f"{topic} official clip", f"{topic} movie featurette"]
     if kind == "creator":
         return [f"{topic} stream highlights", f"{topic} official"]
     if kind in ("tech", "pick"):
@@ -182,7 +195,8 @@ def _ydl(options: dict):
                              "socket_timeout": 20, **options})
 
 
-def youtube_sources(topic: str, kind: str, exclude: str = "", official: set | None = None) -> list[dict]:
+def youtube_sources(topic: str, kind: str, exclude: str = "", official: set | None = None,
+                    unwanted=None) -> list[dict]:
     """Verified-channel search hits, official ones first; with `official`, publisher channels only. [] on any failure."""
     results = YT_RESULTS if official is None else YT_RESULTS * 2      # most hits are not publishers: look further
     hits: dict[str, dict] = {}
@@ -195,6 +209,7 @@ def youtube_sources(topic: str, kind: str, exclude: str = "", official: set | No
             continue
         for entry in (found or {}).get("entries") or []:
             if (entry and usable_hit(topic, entry, exclude)
+                    and not (unwanted and unwanted(str(entry.get("title") or "")))
                     and (official is None or is_official(entry, topic, official, kind))
                     and (kind not in TECH_KINDS or names_product(topic, str(entry.get("title") or "")))):
                 hits.setdefault(entry["id"], entry)
@@ -427,23 +442,30 @@ def clips_from(cfg, video: dict, folder: Path, want: int, first_n: int, seen: li
 
 
 def fetch_clips(cfg, subjects: list[str], folder: Path, own_root: Path, need: int = 5, timeout: float = 15.0,
-                kind: str = "", exclude: str = "", youtube: bool = True, seen: list | None = None) -> list[dict]:
+                kind: str = "", exclude: str = "", youtube: bool = True, seen: list | None = None,
+                official: list | None = None, unwanted=None) -> list[dict]:
     """Up to `need` clips for the first of `subjects` that has footage. A generic subject ("Steam", "PlayStation") is
     not searched: it would match anything. `exclude` is a URL whose video must not be used; `seen` is footage recent
     Shorts showed (see window_prints), which is skipped.
 
+    kind="movie": own recordings and YouTube only, from the `official` studio channels (never a game store).
+
     -> [{'file', 'url', 'source', 'credit'}]. Never raises."""
     downloads = YT_DOWNLOADS + (3 if seen else 0)          # some sources may have nothing new left
     official_only = bool(cfg is not None and cfg.news.get("official_only", True))
-    for topic in [t.strip() for t in subjects if t and topic_words(t)]:
+    movie = kind == "movie"                                # a film title may be made of everyday words
+    studios = {channel_key(n) for n in official or []}
+    for topic in [t.strip() for t in subjects if t and (movie or topic_words(t))]:
         if kind in TECH_KINDS and not product_words(topic):
             continue
         kept: list[dict] = []
         sources = [lambda: own_sources(topic, own_root),
-                   lambda: youtube_sources(topic, kind, exclude, **({"official": official_names(cfg, topic, timeout)}
-                                                           if official_only else {}))[:downloads] if youtube else [],
-                   lambda: steam_sources(topic, timeout),
-                   lambda: [] if official_only else commons_sources(topic, timeout)]
+                   lambda: youtube_sources(topic, kind, exclude, **({"official": studios if movie else
+                                                           official_names(cfg, topic, timeout)}
+                                                           if official_only or movie else {}),
+                                           **({"unwanted": unwanted} if unwanted else {}))[:downloads] if youtube else [],
+                   lambda: [] if movie else steam_sources(topic, timeout),
+                   lambda: [] if official_only or movie else commons_sources(topic, timeout)]
         for find in sources:
             for video in find():
                 if len(kept) >= need:
