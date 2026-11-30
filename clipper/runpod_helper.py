@@ -67,7 +67,8 @@ def rclone_env(v: dict) -> dict:
     dc = v["RUNPOD_DATACENTER"].upper()
     remote = {"TYPE": "s3", "PROVIDER": "Other", "ACCESS_KEY_ID": v["RUNPOD_S3_ACCESS_KEY"],
               "SECRET_ACCESS_KEY": v["RUNPOD_S3_SECRET_KEY"], "REGION": dc,
-              "ENDPOINT": f"https://s3api-{dc.lower()}.runpod.io/", "NO_CHECK_BUCKET": "true"}
+              "ENDPOINT": f"https://s3api-{dc.lower()}.runpod.io/", "NO_CHECK_BUCKET": "true",
+              "SIGN_ACCEPT_ENCODING": "false"}                      # RunPod answers 403 SignatureDoesNotMatch otherwise
     return {**os.environ, **{f"RCLONE_CONFIG_RUNPOD_{k}": val for k, val in remote.items()}}
 
 

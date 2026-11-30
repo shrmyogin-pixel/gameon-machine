@@ -53,6 +53,7 @@ class Helper(unittest.TestCase):
         env = rp.rclone_env(SECRETS)
         self.assertEqual(env["RCLONE_CONFIG_RUNPOD_SECRET_ACCESS_KEY"], "rps_secret")
         self.assertEqual(env["RCLONE_CONFIG_RUNPOD_ENDPOINT"], "https://s3api-eu-ro-1.runpod.io/")
+        self.assertEqual(env["RCLONE_CONFIG_RUNPOD_SIGN_ACCEPT_ENCODING"], "false")
         with mock.patch.object(rp, "find_rclone", return_value="rclone"), mock.patch("subprocess.run") as run:
             run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
             rp.rclone(["lsf", "runpod:vol1"], SECRETS)
