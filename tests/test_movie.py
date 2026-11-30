@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from clipper import db, hookbank, movie, movie_batch, videosearch
+from clipper import db, hookbank, movie, movie_batch, movie_frame, videosearch
 from clipper.cli import main
 from clipper.config import PROJECT_ROOT, load_config
 
@@ -164,17 +164,19 @@ class LengthAndCuts(unittest.TestCase):
     def test_enough_clips(self):
         mode, clips, stills = movie_batch.plan_cuts(45.0, 20, 0)
         self.assertEqual((mode, stills), ("video", 0))
-        self.assertTrue(2.0 <= 45.0 / clips <= 3.5)
+        self.assertTrue(2.5 <= 45.0 / clips <= 4.0)
 
-    def test_ten_clips_are_padded_so_no_cut_exceeds_three_and_a_half_seconds(self):
-        mode, clips, stills = movie_batch.plan_cuts(50.0, 10, 22)
-        self.assertEqual((mode, clips), ("video", 10))
-        self.assertTrue(2.0 <= 50.0 / (clips + stills) <= 3.5)
+    def test_clips_first_then_stills_and_every_cut_is_two_and_a_half_to_four_seconds(self):
+        for total in (36.0, 45.0, 57.5):
+            for have_clips, have_stills in ((10, 22), (4, 22), (0, 22), (15, 3)):
+                mode, clips, stills = movie_batch.plan_cuts(total, have_clips, have_stills)
+                self.assertEqual(clips, min(have_clips, clips + stills))
+                self.assertGreaterEqual(clips + stills, 10)
+                self.assertTrue(2.5 <= total / (clips + stills) <= 4.0, (total, have_clips, have_stills))
 
-    def test_stills_only(self):
-        self.assertEqual(movie_batch.plan_cuts(45.0, 4, 22), ("photo", 0, 22))
+    def test_too_few_visuals(self):
         with self.assertRaises(movie.MovieError):
-            movie_batch.plan_cuts(45.0, 9, 19)
+            movie_batch.plan_cuts(45.0, 5, 5)
 
     def test_interleave_keeps_everything(self):
         out = movie_batch.interleave(list(range(10)), ["a", "b", "c"])
@@ -244,20 +246,89 @@ class RightFootage(unittest.TestCase):
         self.assertFalse(imagesearch.STOCK.search("Blade Runner still https://www.warnerbros.com/a.jpg"))
         self.assertTrue(videosearch.other_film("Blade Runner", "poster https://x.com/blade-runner-2099-key.jpg", "1982"))
 
-    def test_letterbox_bars_are_cropped(self):
+    def test_letterbox_bars_are_found(self):
+        import numpy as np
+        frame = np.zeros((240, 320, 3), np.uint8)
+        frame[40:200] = 180
+        self.assertEqual(movie_frame.bars([frame]), (0, 40, 320, 160))
+        self.assertIsNone(movie_frame.bars([np.full((240, 320, 3), 180, np.uint8)]))
+
+
+class Framing(unittest.TestCase):
+    def picture(self, subject_x):
+        import numpy as np
+        img = np.full((720, 1600, 3), 90, np.uint8)
+        noise = np.random.default_rng(1).integers(0, 255, (400, 200, 3), np.uint8)
+        img[150:550, subject_x:subject_x + 200] = noise
+        return img
+
+    def test_the_crop_follows_the_subject(self):
+        left, right = movie_frame.focus([self.picture(100)])[0], movie_frame.focus([self.picture(1300)])[0]
+        self.assertLess(left, 0.3)
+        self.assertGreater(right, 0.7)
+
+    def test_stills_fill_the_frame_around_the_subject(self):
+        import cv2
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "a.jpg", Path(tmp) / "b.jpg"
+            cv2.imwrite(str(src), self.picture(1300))
+            out = cv2.imread(str(movie_frame.prep_still(src, dst)))
+            self.assertEqual(out.shape[:2], (2880, 1620))
+            self.assertGreater(out[:, 400:1200].std(), 25)                # the subject is in the middle of the frame
+
+    def test_clip_filter_is_full_frame_and_passes_the_pod_check(self):
+        with mock.patch.object(movie_frame, "video_frames", return_value=[self.picture(600)]):
+            graph = movie_frame.clip_filter(Path("news_video_1.mp4"))
+        self.assertIn("scale=1080:1920", graph)
+        self.assertNotIn("boxblur", graph)
+        self.assertNotIn("pad=", graph)
+
+    def test_title_cards_are_recognised(self):
+        import cv2
+        import numpy as np
+        card = np.zeros((720, 1280, 3), np.uint8)
+        cv2.putText(card, "THIS SUMMER", (330, 370), cv2.FONT_HERSHEY_SIMPLEX, 3, (255, 255, 255), 6)
+        self.assertTrue(movie_frame.is_title_card(card))
+        self.assertFalse(movie_frame.is_title_card(self.picture(100)[100:600, 0:500]))
+
+    def test_the_short_opens_on_a_face_when_there_is_one(self):
+        with mock.patch.object(movie_frame, "video_frames", side_effect=lambda p, s=None: p), \
+                mock.patch.object(movie_frame, "opens_on_a_face", side_effect=lambda frames: frames == "c"):
+            self.assertEqual(movie_frame.face_first(["a", "b", "c", "d"]), ["c", "a", "b", "d"])
+            self.assertEqual(movie_frame.face_first(["a", "b"]), ["a", "b"])
+
+    def test_a_clip_that_goes_black_is_dropped(self):
+        import numpy as np
+        lit, black = np.full((90, 160, 3), 90, np.uint8), np.zeros((90, 160, 3), np.uint8)
+        self.assertTrue(movie_frame.fades_to_black([lit, black, black, lit]))
+        self.assertFalse(movie_frame.fades_to_black([lit, black, lit, lit]))
+
+    def test_tall_posters_are_not_stills(self):
         import cv2
         import numpy as np
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "c.mp4"
-            out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (320, 240))
-            frame = np.zeros((240, 320, 3), np.uint8)
-            frame[40:200] = 180
-            for _ in range(50):
-                out.write(frame)
-            out.release()
-            w, h, x, y = map(int, movie_batch.black_bars(path)[5:].split(":"))
-            self.assertEqual((w, x), (320, 0))
-            self.assertTrue(abs(h - 160) <= 4 and abs(y - 40) <= 4)
+            noise = np.random.default_rng(2).integers(0, 255, (900, 600, 3), np.uint8)
+            cv2.imwrite(str(Path(tmp) / "poster.jpg"), noise)
+            self.assertFalse(movie_batch.good_still(Path(tmp) / "poster.jpg"))
+        for title in ("Dune official poster", "Cast interview on the red carpet"):
+            self.assertTrue(movie_batch.NOT_A_STILL.search(title))
+
+
+class Hooks(unittest.TestCase):
+    def test_dry_openings_are_refused_and_casual_ones_pass(self):
+        for hook in ("Blade Runner is a 1982 science fiction film", "Blade Runner was released in June",
+                     "Directed by Ridley Scott, Blade Runner stars Ford"):
+            self.assertTrue(movie.DRY.search(hook) or not movie.PULL.search(hook), hook)
+        for hook in ("Did you understand the end of Inception?", "Harrison Ford almost wasn't Deckard",
+                     "You missed this in Blade Runner"):
+            self.assertTrue(movie.PULL.search(hook) and not movie.DRY.search(hook), hook)
+
+    def test_old_movie_patterns_stay_in_the_bank_but_are_not_used(self):
+        wl = movie.load_watchlist()
+        old = {"id": "mv_craft_01", "bucket": "micro_essay", "pattern": "old", "times_used": 3}
+        bank = {"hooks": [old, *wl["hook_patterns"]]}
+        self.assertNotIn(old, movie.active_bank(bank, wl)["hooks"])
+        self.assertIn(old, bank["hooks"])
 
 
 def draft_for(bucket, **over):
@@ -334,11 +405,11 @@ class Dashboard(unittest.TestCase):
             movie.seed_hook_bank(cfg, movie.load_watchlist())
             db.add_clip(cfg.database, movie_batch.PLATFORM, "micro_essay", "f1")
             db.set_clip_status(cfg.database, "f1", "rendered")
-            db.set_hook(cfg.database, "f1", "mv_craft_01")
+            db.set_hook(cfg.database, "f1", "mv2_craft_01")
             db.set_mature_flag(cfg.database, "f1", "nudity")
             clip = db.review_action(cfg.database, db.clip_by_folder(cfg.database, "f1")["id"], "approve")
             hookbank.feedback(cfg, clip, "approve")
-            entry = next(h for h in hookbank.load(hookbank.bank_path(cfg))["hooks"] if h["id"] == "mv_craft_01")
+            entry = next(h for h in hookbank.load(hookbank.bank_path(cfg))["hooks"] if h["id"] == "mv2_craft_01")
             self.assertEqual(entry["approved_count"], 1)
             self.assertIn("approved", entry["performance_notes"])
             self.assertEqual(clip["mature_flag"], "nudity")

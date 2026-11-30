@@ -13,33 +13,38 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from . import db, hookbank, movie, qa
-from .config import PROJECT_ROOT, Config
+import re
+
+from . import db, hookbank, movie, movie_frame, qa
+from .config import PROJECT_ROOT, Config, expand_path
 from .movie import MAX_SECONDS, Draft, MovieError
 
 log = logging.getLogger("clipper")
 
 PLATFORM = "movie"
-MIN_CLIPS, MIN_STILLS = 10, 20
-CUT_MIN, CUT_MAX = 2.0, 3.5
+MIN_CLIPS = 10                 # also the fewest visuals of any movie Short
+CUT_MIN, CUT_MAX = 2.5, 4.0
 MAX_VISUALS = 28
-STILL_SUFFIXES = ("movie still", "film scene", "official still", "production still", "behind the scenes",
-                  "movie scene 4k", "cast on set", "film screenshot")
+STILL_SUFFIXES = ("movie still", "film scene", "official still", "production still", "movie scene 4k", "film screenshot",
+                  "widescreen still", "movie still HD")
+# not a picture from the film: artwork with text, merchandise, video thumbnails
+NOT_A_STILL = re.compile(r"\b(poster|wallpaper|logo|title card|thumbnail|fan ?art|blu-?ray|dvd|cover|interview|premiere|"
+                         r"red carpet|trailer thumbnail|merch|ebay|etsy|redbubble|posterazzi|pinterest)\b", re.I)
+NOT_FOOTAGE = re.compile(r"\b(interview|featurette|behind the scenes|bts|making of|red carpet|premiere|junket|q ?& ?a|"
+                         r"tv spot compilation)\b", re.I)
 
 
 def plan_cuts(total: float, clips: int, stills: int) -> tuple[str, int, int]:
-    """-> (mode, clips shown, stills shown). Every cut lasts CUT_MIN..CUT_MAX seconds (stills may go a little faster in
-    an all-stills Short). Raises MovieError when neither 10 clips nor 20 stills are possible."""
-    most = int((total + 1e-9) // CUT_MIN)
-    least = math.ceil((total - 1e-9) / CUT_MAX)
-    if clips >= MIN_CLIPS:
-        use = min(clips, most, MAX_VISUALS)
-        pad = max(least - use, 0)
-        if use >= MIN_CLIPS and pad <= stills:
-            return "video", use, pad
-    if stills >= MIN_STILLS:
-        return "photo", 0, max(MIN_STILLS, min(stills, most, MAX_VISUALS))
-    raise MovieError(f"only {clips} clip(s) and {stills} still(s): need {MIN_CLIPS} clips or {MIN_STILLS} stills")
+    """-> (mode, clips shown, stills shown). Every cut lasts CUT_MIN..CUT_MAX seconds and there are at least MIN_CLIPS
+    of them; clips are used first and stills fill the rest. Raises MovieError when there are too few of both."""
+    most = min(int((total + 1e-9) // CUT_MIN), MAX_VISUALS)
+    least = max(MIN_CLIPS, math.ceil((total - 1e-9) / CUT_MAX))
+    n = min(most, clips + stills)
+    if n < least:
+        raise MovieError(f"only {clips} clip(s) and {stills} still(s): need {least} visuals")
+    use = min(clips, n)
+    mode = "video" if use >= MIN_CLIPS else "mixed" if use else "photo"
+    return mode, use, n - use
 
 
 def interleave(clips: list, stills: list) -> list:
@@ -56,6 +61,13 @@ def interleave(clips: list, stills: list) -> list:
 
 
 # ------------------------------------------------------------------ visuals
+def good_still(path: Path) -> bool:
+    """A widescreen picture that is not a title card (posters are tall; save_picture already refused low-res ones)."""
+    import cv2
+    img = cv2.imread(str(path))
+    return img is not None and img.shape[1] >= img.shape[0] * 1.3 and not movie_frame.is_title_card(img)
+
+
 def unwanted_for(wl: dict, draft: Draft, film: str):
     """A test for video / picture titles that belong to another film of the franchise."""
     from .videosearch import other_film
@@ -64,32 +76,8 @@ def unwanted_for(wl: dict, draft: Draft, film: str):
     return lambda title: other_film(film, title, year, avoid)
 
 
-def black_bars(path: Path) -> str:
-    """The ffmpeg crop that removes a clip's letterbox / pillarbox bars ('' = none worth removing)."""
-    import cv2
-    import numpy as np
-    cap = cv2.VideoCapture(str(path))
-    try:
-        frames = []
-        for second in (0.3, 1.2, 2.1, 3.0, 3.9):
-            cap.set(cv2.CAP_PROP_POS_MSEC, second * 1000)
-            ok, img = cap.read()
-            if ok:
-                frames.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
-    finally:
-        cap.release()
-    if not frames:
-        return ""
-    light = np.max(np.stack(frames), axis=0)
-    rows = np.where(np.percentile(light, 97, axis=1) > 28)[0]
-    cols = np.where(np.percentile(light, 97, axis=0) > 28)[0]
-    if not len(rows) or not len(cols):
-        return ""
-    height, width = light.shape
-    w, h = (int(cols[-1] - cols[0] + 1) // 2) * 2, (int(rows[-1] - rows[0] + 1) // 2) * 2
-    if (w >= width * 0.97 and h >= height * 0.97) or w < width * 0.4 or h < height * 0.4:
-        return ""                                      # no bars, or a mostly dark scene that is not safe to crop
-    return f"crop={w}:{h}:{int(cols[0])}:{int(rows[0])}"
+def either(*tests):
+    return lambda text: any(test(text) for test in tests)
 
 
 def collect_clips(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int) -> list[dict]:
@@ -109,11 +97,17 @@ def collect_clips(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int) 
                                           float(cfg.news["image_timeout"]), kind="movie",
                                           youtube=bool(cfg.news.get("youtube", True)), seen=seen,
                                           official=wl["settings"]["official_channels"],
-                                          unwanted=unwanted_for(wl, draft, film))
+                                          unwanted=either(unwanted_for(wl, draft, film), NOT_FOOTAGE.search))
         except Exception:
             log.exception("movie: video hunt for %s failed (using stills)", film)
             got = []
         for clip in got:
+            if movie_frame.mostly_title_card(movie_frame.video_frames(Path(clip["file"]))):
+                log.info("movie: dropped a title-card clip")
+                continue
+            if movie_frame.fades_to_black(movie_frame.video_frames(Path(clip["file"]), movie_frame.SHOWN)):
+                log.info("movie: dropped a clip that goes black")
+                continue
             dest = folder / f"news_video_{len(out) + 1}.mp4"
             Path(clip["file"]).replace(dest)
             out.append({**clip, "file": dest})
@@ -135,7 +129,7 @@ def collect_stills(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int,
     if not main.film and len(draft.films) == 1:
         try:
             story = Story(1, main.outlet, main.title, "", main.link, main.published or datetime.now())
-            out = [{**f, "kind": "article"} for f in fetch_news_images(story, folder, timeout, 8)]
+            out = [{**f, "kind": "article"} for f in fetch_news_images(story, folder, timeout, 8) if good_still(f["file"])]
         except Exception:
             log.exception("movie: article pictures failed (ignored)")
     for i, film in enumerate(draft.films):
@@ -144,11 +138,12 @@ def collect_stills(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int,
             break
         known = imagesearch.hashes_of([v["file"] for v in out])
         extra = imagesearch.fetch_topic_images(film, folder, cfg.data_dir / "image_cache" / "movies", want, known,
-                                               len(out) + 1, timeout, suffixes=STILL_SUFFIXES, max_downloads=need * 3,
-                                              unwanted=unwanted_for(wl, draft, film))
+                                               100 + len(out), timeout, suffixes=STILL_SUFFIXES, max_downloads=need * 3,
+                                              unwanted=either(unwanted_for(wl, draft, film), NOT_A_STILL.search),
+                                              accept=good_still)
         out += [{**f, "kind": "topic"} for f in extra]
     if len(out) < need:
-        out += clip_frames(clips, folder, [v["file"] for v in out], need - len(out))
+        out += [f for f in clip_frames(clips, folder, [v["file"] for v in out], need - len(out)) if good_still(f["file"])]
     return out
 
 
@@ -182,24 +177,26 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
     try:
         shutil.copyfile(item_dir / "voiceover.wav", folder / "voiceover.wav")
         (folder / "script.txt").write_text(draft.script + "\n", encoding="utf-8")
-        need = min(MAX_VISUALS, max(MIN_CLIPS, int(total // 2.6)))
+        need = min(MAX_VISUALS, max(MIN_CLIPS, int(total // CUT_MIN)))
         clips = collect_clips(cfg, wl, draft, folder, need)
         for clip in clips:
             if has_audio(cfg, clip["file"]):
                 raise MovieError(f"{clip['file'].name} still has source audio")
-        try:                                                      # enough clips to need no stills at all?
+        stills: list[dict] = []
+        if len(clips) >= need:                                    # enough clips to need no stills at all
             mode, n_clips, n_stills = plan_cuts(total, len(clips), 0)
-            stills: list[dict] = []
-        except MovieError:
-            stills = collect_stills(cfg, wl, draft, folder, MIN_STILLS + 2, clips)
+        else:
+            stills = collect_stills(cfg, wl, draft, folder, need - len(clips) + 2, clips)
             mode, n_clips, n_stills = plan_cuts(total, len(clips), len(stills))
         shown_clips, shown_stills = clips[:n_clips], stills[:n_stills]
-        visuals = interleave([c["file"] for c in shown_clips], [s["file"] for s in shown_stills])
+        visuals = interleave(movie_frame.face_first([c["file"] for c in shown_clips]), [s["file"] for s in shown_stills])
         track = choose_music(cfg, folder.name)
         info = {"hook": draft.hook, "headline": draft.headline, "kind": "news", "outlet": main.outlet.split(" (")[0],
                 "title": draft.title, "images": visuals, "music": track, "lang": "en", "subjects": draft.films,
                 "badge": draft.badge, "voice_file": "voiceover.wav", "exact_cuts": True,
-                "crops": {str(c["file"]): black_bars(c["file"]) for c in shown_clips}}
+                "framing": "focus", "watermark": movie_frame.channel_mark(
+                    expand_path(str(movie.settings(cfg)["watermark_file"])), str(movie.settings(cfg)["channel_name"])),
+                "crops": {str(c["file"]): movie_frame.clip_filter(c["file"]) for c in shown_clips}}
         if movie.settings(cfg)["render_on"] == "runpod":
             from . import runpod_helper
             info["remote_render"] = runpod_helper.render
@@ -327,8 +324,11 @@ def check_short(cfg: Config, folder: Path) -> list[str]:
     except Exception as exc:
         problems.append(f"could not read the length ({str(exc)[:80]})")
     render = analysis.get("render") or {}
-    if render.get("clips", 0) < MIN_CLIPS and render.get("stills", 0) < MIN_STILLS:
+    cuts, length = render.get("clips", 0) + render.get("stills", 0), float(render.get("duration_s") or 0)
+    if cuts < MIN_CLIPS:
         problems.append(f"too few visuals: {render.get('clips', 0)} clips, {render.get('stills', 0)} stills")
+    elif not CUT_MIN - 0.05 <= length / cuts <= CUT_MAX + 0.05:
+        problems.append(f"cuts last {length / cuts:.1f}s, outside {CUT_MIN:g}-{CUT_MAX:g}s")
     if render.get("source_audio") != "stripped":
         problems.append("source audio was not confirmed stripped")
     if not render.get("music"):

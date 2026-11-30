@@ -18,7 +18,7 @@ class LockedPipelineRules(unittest.TestCase):
     def test_movie_mode(self):
         from clipper import movie, movie_batch
         self.assertEqual(movie.MAX_SECONDS, 58.0)
-        self.assertEqual((movie_batch.MIN_CLIPS, movie_batch.MIN_STILLS, movie_batch.CUT_MAX), (10, 20, 3.5))
+        self.assertEqual((movie_batch.MIN_CLIPS, movie_batch.CUT_MIN, movie_batch.CUT_MAX), (10, 2.5, 4.0))
         wl = movie.load_watchlist()
         self.assertEqual([b["name"] for b in wl["buckets"]], list(movie.BUCKET_NAMES))
         self.assertGreaterEqual(wl["settings"]["min_critics"], 10)

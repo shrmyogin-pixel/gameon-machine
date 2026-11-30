@@ -110,7 +110,7 @@ def own_sources(topic: str, root: Path) -> list[dict]:
 
 def queries(topic: str, kind: str) -> list[str]:
     if kind == "movie":
-        return [f"{topic} official trailer", f"{topic} official clip", f"{topic} movie featurette"]
+        return [f"{topic} official trailer", f"{topic} official clip", f"{topic} official teaser"]
     if kind == "creator":
         return [f"{topic} stream highlights", f"{topic} official"]
     if kind in ("tech", "pick"):

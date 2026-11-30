@@ -213,6 +213,12 @@ def is_video(path: Path) -> bool:
     return Path(path).suffix.lower() == ".mp4"
 
 
+def full_frame_chain(i: int, frames: int, framing: str) -> str:
+    """A movie clip filling the whole 1080x1920 frame (movie_frame.clip_filter): no bars, no blurred border."""
+    return (f"[{i}:v]fps={FPS},tpad=stop_mode=clone:stop_duration=3,trim=end_frame={frames},setpts=PTS-STARTPTS,"
+            f"{framing},format=yuv420p,settb=AVTB[z{i}]")
+
+
 def video_chain(i: int, frames: int, crop: str = "") -> str:
     """A gameplay / trailer clip as one segment: a square crop of the footage over a blurred fill of itself."""
     trim_bars = f"{crop}," if crop else ""
@@ -283,13 +289,22 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
             n = round((seconds + (xf if i < k - 1 else 0.0)) * FPS)
             if is_video(visuals[vi]):
                 args += ["-an", "-i", visuals[vi]]                  # source audio is never even decoded
-                chains.append(video_chain(i, n, (info.get("crops") or {}).get(str(visuals[vi]), "")))
+                framed = (info.get("crops") or {}).get(str(visuals[vi]), "")
+                chains.append(full_frame_chain(i, n, framed) if info.get("framing") == "focus"
+                              else video_chain(i, n, framed))
                 continue
             anchors = (0.5, 0.3, 0.7, 0.45, 0.6)
-            vis = prep_visual(visuals[vi], folder / f"visual_{i}.jpg", anchors[(seed + i) % len(anchors)])
+            focused = info.get("framing") == "focus"
+            if focused:                                        # movie Shorts: centred on the face / action
+                from .movie_frame import prep_still, still_motion
+                vis = prep_still(visuals[vi], folder / f"visual_{i}.jpg")
+                move = still_motion(seed + i, n)
+            else:
+                vis = prep_visual(visuals[vi], folder / f"visual_{i}.jpg", anchors[(seed + i) % len(anchors)])
+                move = motion(seed + i, n)
             made.append(vis)
             args += ["-loop", "1", "-framerate", str(FPS), "-t", f"{n / FPS:.3f}", "-i", vis]
-            chains.append(f"[{i}:v]zoompan={motion(seed + i, n)}:d=1:s={W}x{H}:fps={FPS},eq=saturation=1.2:contrast=1.08:brightness=0.02,"
+            chains.append(f"[{i}:v]zoompan={move}:d=1:s={W}x{H}:fps={FPS},eq=saturation=1.2:contrast=1.08:brightness=0.02,"
                            f"setsar=1,format=yuv420p,settb=AVTB[z{i}]")
         args += ["-i", mp3, "-i", scrim]
         voice_idx, scrim_idx, next_idx = k, k + 1, k + 2
@@ -318,6 +333,8 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
         else:
             audio = f"[{voice_idx}:a]{voice_chain}[a]"
         wm = watermark_parts(cfg, index=next_idx)
+        if wm and info.get("watermark"):                       # the movie channel's own mark
+            wm = (Path(info["watermark"]), wm[1])
         video = (f"{head};{wm[1][0]};[vs][wm]{wm[1][1]},{sub},format=yuv420p[v]" if wm
                  else f"{head};[vs]{sub},format=yuv420p[v]")
         if wm:

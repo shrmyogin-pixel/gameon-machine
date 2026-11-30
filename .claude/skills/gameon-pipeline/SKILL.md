@@ -129,7 +129,11 @@ Movie Shorts only; every gaming rule above is unchanged.
   audience_split, micro_essay, global_cinema, aged_audit, easter_eggs, ending_explained, box_office_news.
 - Under 58 s (`movie.MAX_SECONDS`), 1080x1920, same encoder, captions and yellow pill (pill words per bucket).
 - Source video audio is always stripped; sound is the voiceover and the credited music bed.
-- 10+ muted clips with cuts of 2-3.5 s (stills may pad), or 20+ stills; otherwise the slot is skipped.
+- At least 10 visuals, every cut 2.5-4 s: muted clips first, stills filling the rest; otherwise the slot is skipped.
+- Channel: CinemaSpark (its own text watermark, `assets/cinemaspark.png`); gaming Shorts keep the Game On mark.
+- Framing (`movie_frame.py`): full-bleed 9:16, no bars, face or action in the upper middle, slow pan / zoom. Title
+  cards, tall posters, interviews and featurettes are rejected. Captions and pill do not move.
+- Hooks: casual-fan curiosity, twist or reaction in the first 2 s; encyclopedia openings are refused (`movie.DRY`).
 - Footage: official studio / distributor channels in the movie watchlist, or own recordings in `assets/movies/`.
 - Facts only from RSS articles or English Wikipedia (credited, CC BY-SA). Source check before voiceover.
   critic_consensus needs 10-20 critics named in the source (`min_critics`); audience_split needs a critics' aggregate

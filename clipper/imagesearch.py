@@ -158,7 +158,7 @@ def search_commons(query: str, limit: int = 10, timeout: float = 15.0) -> list[d
 # ------------------------------------------------------------------ the whole hunt
 def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, known_hashes: list,
                        start_n: int, timeout: float = 15.0, suffixes: tuple | None = None,
-                       max_downloads: int = MAX_DOWNLOADS, unwanted=None) -> list[dict]:
+                       max_downloads: int = MAX_DOWNLOADS, unwanted=None, accept=None) -> list[dict]:
     """Up to `need` validated, distinct, topic-matched pictures saved as folder/news_image_<start_n..>.jpg.
 
     -> [{'file', 'url', 'source': 'cache' | 'ddgs' | 'commons', 'width', 'height'}]. Never raises."""
@@ -184,6 +184,9 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
             target = dest()
             try:
                 info = newsimage.save_picture(f.read_bytes(), target, hashes)
+                if info and accept and not accept(target):
+                    target.unlink(missing_ok=True)
+                    info = None
             except Exception:
                 info = None
             if info:
@@ -223,7 +226,7 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
                 if ctype.startswith("text/") or not validate_image(data):
                     return False
                 info = newsimage.save_picture(data, probe, hashes)   # shrinks, drops blurry, flat and duplicate pictures
-                if not info:
+                if not info or (accept and not accept(probe)):
                     return False
                 try:
                     shutil.copyfile(probe, cache / (hashlib.sha1(url.encode()).hexdigest()[:12] + ".jpg"))
