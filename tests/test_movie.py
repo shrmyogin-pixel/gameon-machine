@@ -197,7 +197,7 @@ class LengthAndCuts(unittest.TestCase):
         draft = draft_for("micro_essay")
         with tempfile.TemporaryDirectory() as tmp:
             item = Path(tmp)
-            movie.write_json(item / "item.json", {"draft": movie.to_json(draft), "words": [], "duration": 57.8, "voice": "x"})
+            movie.write_json(item / "item.json", {"draft": movie.to_json(draft), "words": [], "duration": 57.99, "voice": "x"})
             with mock.patch("clipper.news_render.render_news_video") as render:
                 with self.assertRaisesRegex(movie.MovieError, "not under"):
                     movie_batch.render_short(cfg, wl, item, 120)             # asking for more does not raise the cap
@@ -430,7 +430,8 @@ class FrameCheck(unittest.TestCase):
         self.assertEqual(movie_vet.parse('ok {"reject": [{"n": 2, "why": "watermark", "what": "FILMRISE"}]}', 3),
                          {1: "watermark: FILMRISE"})
         self.assertEqual(movie_vet.parse('{"reject": []}', 3), {})
-        for bad in ("nothing", '{"reject": [{"n": 9, "why": "watermark"}]}', '{"reject": [{"n": 1, "why": "dull"}]}'):
+        self.assertEqual(movie_vet.parse('{"reject": [{"n": 1, "why": "minor"}]}', 3), {0: "minor: "})
+        for bad in ("nothing", '{"reject": [{"n": 9, "why": "watermark"}]}', '{"reject": [{"n": 1}]}'):
             with self.assertRaises(ValueError):
                 movie_vet.parse(bad, 3)
 
@@ -490,6 +491,75 @@ class SameTitleVideos(unittest.TestCase):
             self.assertEqual({k: confirm({"url": k}) for k in texts},
                              {"tv": False, "film": True, "series": False, "unread": False})
         self.assertIsNone(movie_batch.confirm_video(draft_for("micro_essay"), "Quiet River"))
+
+
+class NoCleanFootage(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = load_config()
+        self.cfg.data_dir = Path(self.tmp.name)
+
+    def item(self, name, film):
+        folder = movie.work_dir(self.cfg) / "queue" / name
+        movie.write_json(folder / "item.json", {"draft": {"films": [film], "bucket": "micro_essay"}})
+        return folder
+
+    def test_the_film_is_passed_over_for_a_day(self):
+        movie.note_no_footage(self.cfg, "Train (2026 film)")
+        self.assertIn("train", movie.without_footage(self.cfg))
+        later = datetime.now(timezone.utc) + timedelta(hours=25)
+        self.assertEqual(movie.without_footage(self.cfg, later), set())
+
+    def test_the_next_candidate_is_rendered_in_the_same_run(self):
+        first, second = self.item("20260101-000000-1-micro_essay", "Train"), self.item("20260101-000000-1r1-micro_essay", "Other")
+        with mock.patch.object(movie_batch, "render_short",
+                               side_effect=[movie.NoFootage("only 0 clip(s)"), Path("made")]) as render, \
+                mock.patch.object(movie, "replacement", return_value=second) as another:
+            self.assertEqual(movie_batch.render_slot(self.cfg, {}, first, {"run_id": "x"}, 58.0), Path("made"))
+        self.assertEqual(render.call_args_list[1][0][2], second)
+        self.assertEqual(another.call_args[0][4], "1r1")
+        self.assertIn("train", movie.without_footage(self.cfg))
+        self.assertFalse(first.exists())
+
+    def test_three_films_at_most_and_never_instead_of_one_chosen_by_hand(self):
+        items = [self.item(f"20260101-000000-1-micro_essay{n}", f"Film {n}") for n in range(4)]
+        with mock.patch.object(movie_batch, "render_short", side_effect=movie.NoFootage("none")) as render, \
+                mock.patch.object(movie, "replacement", side_effect=items[1:]):
+            with self.assertRaises(movie.NoFootage):
+                movie_batch.render_slot(self.cfg, {}, items[0], {}, 58.0)
+        self.assertEqual(render.call_count, movie_batch.FILMS_PER_SLOT)
+        chosen = self.item("20260101-000000-1-micro_essay", "Train")
+        with mock.patch.object(movie_batch, "render_short", side_effect=movie.NoFootage("none")), \
+                mock.patch.object(movie, "replacement") as another:
+            with self.assertRaises(movie.NoFootage):
+                movie_batch.render_slot(self.cfg, {}, chosen, {"film": "Train (2026 film)"}, 58.0)
+        another.assert_not_called()
+
+    def test_other_failures_are_not_blamed_on_the_film(self):
+        item = self.item("20260101-000000-1-micro_essay", "Train")
+        with mock.patch.object(movie_batch, "render_short", side_effect=movie.MovieError("encoder")), \
+                mock.patch.object(movie, "replacement") as another:
+            with self.assertRaises(movie.MovieError):
+                movie_batch.render_slot(self.cfg, {}, item, {}, 58.0)
+        another.assert_not_called()
+        self.assertEqual(movie.without_footage(self.cfg), set())
+
+
+class Guards(unittest.TestCase):
+    def test_a_take_too_short_for_its_script_is_cut_off(self):
+        script = " ".join(["word"] * 118)
+        self.assertTrue(movie.cut_off(script, 13.8))
+        self.assertFalse(movie.cut_off(script, 39.4))
+
+    def test_close_ups_leave_the_last_shots(self):
+        with mock.patch.object(movie_frame, "first_frames", side_effect=lambda p: p), \
+                mock.patch.object(movie_frame, "close_up", side_effect=lambda p: p.startswith("face")):
+            out = movie_frame.calm_ending(["open", "a", "b", "face1", "face2"])
+            self.assertEqual(sorted(out), sorted(["open", "a", "b", "face1", "face2"]))
+            self.assertEqual(out[0], "open")
+            self.assertEqual({x[:4] for x in out[-2:]} & {"face"}, set())
+            self.assertEqual(movie_frame.calm_ending(["face0", "face1", "face2"]), ["face0", "face1", "face2"])
 
 
 class Cuts(unittest.TestCase):
@@ -613,36 +683,58 @@ class Ending(unittest.TestCase):
         rows = [line.split(",") for line in ass.splitlines() if line.startswith("Dialogue:")]
         return [(seconds(r[1]), seconds(r[2])) for r in rows if r[3] == style]
 
-    def test_the_pill_appears_with_the_spoken_line_in_the_last_seconds(self):
-        words = [[30.0, 30.4, "end."], [33.4, 33.7, "Follow"], [33.8, 36.0, "CinemaSpark."]]
-        self.assertEqual(movie_cta.starts_at(words, 36.3), 33.4)
-        self.assertEqual(movie_cta.starts_at([[20.0, 20.2, "Follow"]], 36.3), 32.9)     # never earlier than 3.4 s
-        self.assertEqual(movie_cta.starts_at([], 36.3), 33.3)
-        for line in movie_cta.CTA_LINES:
-            self.assertLessEqual(len(line.split()), 7, line)
+    def test_the_pill_is_the_last_three_seconds(self):
+        self.assertEqual(movie_cta.starts_at(36.3), 33.3)
 
-    def test_the_spoken_line_is_not_captioned_before_the_pill(self):
-        info = {"hook": "x", "outlet": "Wikipedia", "layout": "movie", "hook_seconds": 0.5,
-                "cta": {"from": 7.0, "handle": "@CinemaSparkTV"}}
-        ass = build_news_ass(info, [[1.0, 1.4, "Why?"], [6.5, 6.9, "Follow"], [7.1, 7.4, "and"]], 10.0)
-        self.assertNotIn("FOLLOW{", ass.replace("FOLLOW + SUBSCRIBE", ""))
-        self.assertLessEqual(max(end for _, end in self.spans(ass, "Cap")), 6.5)
-
-    def test_captions_never_overlap_each_other_or_the_pill(self):
+    def test_captions_never_overlap_each_other_and_move_above_the_pill(self):
         words = [[2.6, 3.0, "With"], [3.0, 3.4, "little"], [3.4, 4.6, "dialogue,"], [4.0, 4.2, "the."],
-                 [3.9, 4.4, "sound"], [4.5, 5.0, "carries."], [7.0, 7.3, "Follow"], [7.4, 8.0, "CinemaSpark."]]
+                 [3.9, 4.4, "sound"], [4.5, 5.0, "carries."], [7.4, 7.9, "That"], [8.0, 8.5, "is"], [8.6, 9.0, "why..."]]
         info = {"hook": "Why does it tick?", "outlet": "Wikipedia", "badge": "FILM CRAFT", "layout": "movie",
-                "hook_seconds": 2.5, "cta": {"from": 7.0, "handle": "@CinemaSparkTV"}}
-        ass = build_news_ass(info, words, 9.7)
+                "hook_seconds": 2.5, "tail": 0.03, "cta": {"from": 6.03, "handle": "@CinemaSparkTV"}}
+        ass = build_news_ass(info, words, 9.0)
         spans = sorted(self.spans(ass, "Cap"))
-        self.assertTrue(spans)
         for (_, end), (start, _) in zip(spans, spans[1:]):
             self.assertLessEqual(end, start)
-        self.assertLessEqual(max(end for _, end in spans), 7.0)
-        self.assertNotIn("\\fad(60,0)", ass)                                  # no half-faded lines
+        rows = [line for line in ass.splitlines() if line.startswith("Dialogue:") and ",Cap," in line]
+        late = [line for line in rows if "WHY" in line]
+        self.assertTrue(late)                                                   # the lead-in is still captioned
+        self.assertTrue(all("\\pos(540,1040)" in line for line in late))
+        self.assertTrue(any("\\pos(540,1290)" in line for line in rows))
+        for line, (_, end) in zip(rows, self.spans(ass, "Cap")):
+            if end > 6.03:
+                self.assertNotIn("\\pos(540,1290)", line)
+        self.assertNotIn("\\fad(60,0)", ass)
         self.assertIn("FOLLOW + SUBSCRIBE", ass)
-        self.assertIn("@CinemaSparkTV", ass)
-        self.assertEqual(min(a for a, _ in self.spans(ass, "Cta")), 7.0)
+        self.assertEqual(min(a for a, _ in self.spans(ass, "Cta")), 6.03)
+        self.assertLessEqual(max(b for _, b in self.spans(ass, "Cta")), 9.03)
+
+    def test_a_repeating_short_has_no_music_fades(self):
+        from clipper import music
+        looped = music.mix_graph("0:a", "1:a", "anull", -20.0, 40.0, -14.0, loop=True)
+        self.assertNotIn("d=1.2", looped)
+        self.assertIn("afade=t=out:st=39.98:d=0.02", looped)
+        self.assertIn("afade=t=out:st=38.00:d=2", music.mix_graph("0:a", "1:a", "anull", -20.0, 40.0, -14.0))
+
+    def test_the_voice_keeps_almost_no_silence_at_either_end(self):
+        import wave
+
+        import numpy as np
+        rate = 48000
+        t = np.arange(rate) / rate
+        audio = np.concatenate([np.zeros(rate // 2), 0.4 * np.sin(2 * np.pi * 220 * t), np.zeros(rate)])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "v.wav"
+            with wave.open(str(path), "wb") as f:
+                f.setnchannels(1)
+                f.setsampwidth(2)
+                f.setframerate(rate)
+                f.writeframes((audio * 32767).astype(np.int16).tobytes())
+            words, dur = movie.trim_silence(path, [[0.5, 1.0, "one"], [1.0, 1.5, "two"]], 2.5)
+            with wave.open(str(path), "rb") as f:
+                self.assertAlmostEqual(f.getnframes() / rate, dur, places=2)
+        self.assertAlmostEqual(dur, 1.08, places=2)
+        self.assertAlmostEqual(words[0][0], 0.03, places=2)
+        self.assertLessEqual(movie.TAIL_KEEP + movie_batch.MOVIE_TAIL, 0.1)
 
     def test_the_pill_stays_in_the_lower_middle(self):
         import re
@@ -704,7 +796,7 @@ class SourceChecks(unittest.TestCase):
         cfg, wl = load_config(), movie.load_watchlist()
         film = "Mad Max: Fury Road"
         source = movie.Source(1, "Wikipedia", film, "https://en.wikipedia.org/wiki/x", f"{film} lighting was planned.", None, film)
-        body = " ".join(["The crew planned every light with care and patience."] * 12) + " Would you notice it?"
+        body = " ".join(["The crew planned every light with care and patience."] * 12) + " And that is exactly why..."
         reply = json.dumps({"films": [film], "hooks": ["Why does Mad Max: Fury Road glow at night?"] * 5,
                             "hook_pattern": "p", "script_body": body, "headline": "Fury Road lighting",
                             "title": "Mad Max lighting explained", "description": "Lighting.", "tags": ["a"] * 8,
@@ -714,29 +806,38 @@ class SourceChecks(unittest.TestCase):
         with self.assertRaisesRegex(movie.MovieError, "already used"):
             movie.validate(cfg, wl, {"name": "micro_essay", "badge": "X"}, [source], reply, {"id": "p"}, ["why does"])
 
-    def test_the_script_ends_with_the_channel_call_to_action(self):
+    def test_the_script_ends_on_a_loop_lead_in_and_never_asks_to_follow(self):
         cfg, wl = load_config(), movie.load_watchlist()
         source = movie.Source(1, "Wikipedia", "Quiet River", "https://en.wikipedia.org/wiki/x", "Quiet River lighting.", None,
                               "Quiet River")
-        body = " ".join(["The crew planned every light with care and patience."] * 11) + " Would you notice it?"
+        body = " ".join(["The crew planned every light with care and patience."] * 11) + " And that is exactly why\u2026"
         data = {"films": ["Quiet River"], "hooks": ["Did Quiet River's lighting fool you?"] * 5, "hook_pattern": "p",
                 "script_body": body, "headline": "Quiet River lighting", "title": "Quiet River lighting explained",
                 "description": "Lighting.", "tags": ["a"] * 8, "hashtags": ["#Film"], "technique": "lighting", "score": 6}
         bucket = {"name": "micro_essay", "badge": "X"}
-        draft = movie.validate(cfg, wl, bucket, [source], json.dumps(data), {"id": "p"}, [])
-        self.assertRegex(draft.script, r"Would you notice it\? Follow and subscribe to CinemaSpark[^.]*\.$")
+
+        def check():
+            return movie.validate(cfg, wl, bucket, [source], json.dumps(data), {"id": "p"}, [])
+
+        draft = check()
+        self.assertTrue(draft.script.endswith("And that is exactly why..."), draft.script)
+        self.assertNotRegex(draft.script, r"(?i)subscribe|follow|cinemaspark")
         self.assertEqual(draft.tags[:2], ["CinemaSpark", "CinemaSparkTV"])
         self.assertEqual(draft.hashtags, ["#CinemaSpark", "#Film"])
-        self.assertIn("@CinemaSparkTV", movie.follow_line(cfg))
-        data["script_body"] = body + " Subscribe now."
-        with self.assertRaises(movie.MovieError):
-            movie.validate(cfg, wl, bucket, [source], json.dumps(data), {"id": "p"}, [])
+        self.assertIn("@CinemaSparkTV", movie.follow_line(cfg))              # the written description keeps it
+        plain = body.rsplit(" And", 1)[0]
+        for ending in (" Would you watch it again?", " And that is the story.", " The crew waited...",
+                       " Subscribe to see why...", " Thanks for watching and that is why..."):
+            data["script_body"] = plain + ending
+            with self.assertRaises(movie.MovieError, msg=ending):
+                check()
+        self.assertIn("THE ENDING IS A LOOP", movie.PROMPT)
 
     def test_a_possessive_still_names_the_film(self):
         cfg, wl = load_config(), movie.load_watchlist()
         source = movie.Source(1, "Wikipedia", "Quiet River", "https://en.wikipedia.org/wiki/x", "Quiet River lighting.", None,
                               "Quiet River")
-        body = " ".join(["The crew planned every light with care and patience."] * 12) + " Would you notice it?"
+        body = " ".join(["The crew planned every light with care and patience."] * 12) + " And that is exactly why..."
         reply = json.dumps({"films": ["Quiet River"], "hooks": ["Did Quiet River's lighting fool you?"] * 5,
                             "hook_pattern": "p", "script_body": body, "headline": "Quiet River lighting",
                             "title": "Quiet River lighting explained", "description": "Lighting.", "tags": ["a"] * 8,

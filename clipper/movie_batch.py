@@ -17,7 +17,7 @@ import re
 
 from . import db, hookbank, movie, movie_cta, movie_frame, movie_vet, qa
 from .config import PROJECT_ROOT, Config, expand_path
-from .movie import MAX_SECONDS, Draft, MovieError
+from .movie import MAX_SECONDS, Draft, MovieError, NoFootage
 
 log = logging.getLogger("clipper")
 
@@ -25,6 +25,8 @@ PLATFORM = "movie"
 MIN_CLIPS = 10                 # also the fewest visuals of any movie Short
 CUT_MIN, CUT_MAX = 2.5, 4.0
 MAX_VISUALS = 28
+MOVIE_TAIL = 0.03              # picture after the voiceover: with the voice's own 0.05 s, under 0.15 s of quiet at the end
+FILMS_PER_SLOT = 3             # a film without footage is replaced by the next candidate, this many films at most
 STILL_SUFFIXES = ("movie still", "film scene", "official still", "production still", "movie scene 4k", "film screenshot",
                   "widescreen still", "movie still HD")
 # not a picture from the film: artwork with text, merchandise, video thumbnails
@@ -45,7 +47,7 @@ def plan_cuts(total: float, clips: int, stills: int) -> tuple[str, int, int]:
     least = max(MIN_CLIPS, math.ceil((total - 1e-9) / CUT_MAX))
     n = min(most, clips + stills)
     if n < least:
-        raise MovieError(f"only {clips} clip(s) and {stills} still(s): need {least} visuals")
+        raise NoFootage(f"only {clips} clip(s) and {stills} still(s): need {least} visuals")
     use = min(clips, n)
     mode = "video" if use >= MIN_CLIPS else "mixed" if use else "photo"
     return mode, use, n - use
@@ -250,12 +252,12 @@ def new_folder(cfg: Config, bucket: str) -> Path:
 
 def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> Path:
     from .news import choose_music
-    from .news_render import TAIL_SECONDS, render_news_video
+    from .news_render import render_news_video
     from .render import has_audio
     data = json.loads((item_dir / "item.json").read_text(encoding="utf-8"))
     draft = movie.from_json(data["draft"])
     words, dur = data["words"], float(data["duration"])
-    total = dur + TAIL_SECONDS
+    total = dur + MOVIE_TAIL
     if total >= max_seconds or total >= MAX_SECONDS:
         raise MovieError(f"{total:.1f}s is not under {min(max_seconds, MAX_SECONDS):g}s")
     main = draft.sources[0]
@@ -283,7 +285,8 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
             checked, refused = checked and more is not None, refused + (more or [])
             mode, n_clips, n_stills = plan_cuts(total, len(clips), len(stills))
         shown_clips, shown_stills = clips[:n_clips], stills[:n_stills]
-        visuals = movie_frame.face_first(interleave([c["file"] for c in shown_clips], [s["file"] for s in shown_stills]))
+        visuals = movie_frame.calm_ending(movie_frame.face_first(
+            interleave([c["file"] for c in shown_clips], [s["file"] for s in shown_stills])))
         track = choose_music(cfg, folder.name)
         info = {"hook": draft.hook, "headline": draft.headline, "kind": "news", "outlet": main.outlet.split(" (")[0],
                 "title": draft.title, "images": visuals, "music": track, "lang": "en", "subjects": draft.films,
@@ -294,8 +297,8 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
                 "cut_seconds": cut_lengths(words, total, len(visuals)),
                 "crops": {str(c["file"]): movie_frame.clip_filter(c["file"]) for c in shown_clips}}
         channel = movie.settings(cfg)
-        if "cinemaspark" in draft.script.lower():              # a script queued before the call-to-action has no pill
-            info["cta"] = {"from": movie_cta.starts_at(words, total), "handle": channel["channel_handle"]}
+        info.update(tail=MOVIE_TAIL, loop=True,
+                    cta={"from": movie_cta.starts_at(total), "handle": channel["channel_handle"]})
         if movie.settings(cfg)["render_on"] == "runpod":
             from . import runpod_helper
             info["remote_render"] = runpod_helper.render
@@ -377,6 +380,32 @@ def _bookkeeping(cfg: Config, folder: Path, draft: Draft, clips: list[dict], sti
 
 
 # ------------------------------------------------------------------ stage 2
+def render_slot(cfg: Config, wl: dict, item: Path, queue: dict, max_seconds: float,
+                bank_file: Path | None = None) -> Path:
+    """Render one queued slot. A film with too little clean footage is noted and, unless the user chose it with
+    --film, the next candidate is written, voiced and rendered instead. Raises the last failure."""
+    bucket = item.name.split("-", 3)[-1]
+    label = item.name.split("-")[2]
+    for attempt in range(1, FILMS_PER_SLOT + 1):
+        try:
+            folder = render_short(cfg, wl, item, max_seconds)
+            shutil.rmtree(item, ignore_errors=True)
+            return folder
+        except NoFootage as exc:
+            draft = movie._read_json(item / "item.json", {}).get("draft") or {}
+            if bucket == "announcements_roundup" or not draft.get("films"):
+                raise
+            movie.note_no_footage(cfg, draft["films"][0])
+            shutil.rmtree(item, ignore_errors=True)
+            if queue.get("film") or attempt == FILMS_PER_SLOT:
+                raise
+            log.warning("movie: %s: %s: %s; trying the next candidate", bucket, draft["films"][0], exc)
+            try:
+                item = movie.replacement(cfg, wl, bucket, queue, f"{label}r{attempt}", max_seconds, bank_file)
+            except Exception as why:
+                raise NoFootage(f"{draft['films'][0]}: {exc}; no other candidate: {str(why)[:160]}")
+
+
 def run_batch(cfg: Config, count: int, only: list[str] | None = None, dry_run: bool = False,
               max_seconds: float = MAX_SECONDS, bank_file: Path | None = None) -> dict:
     """Render the queued Shorts, at most `count`, one at a time. -> {'made': [folders], 'failed': [(bucket, why)]}."""
@@ -400,9 +429,8 @@ def run_batch(cfg: Config, count: int, only: list[str] | None = None, dry_run: b
             continue
         seen_buckets.add(bucket)
         try:
-            folder = render_short(cfg, wl, item, min(float(max_seconds), MAX_SECONDS))
+            folder = render_slot(cfg, wl, item, queue, min(float(max_seconds), MAX_SECONDS), bank_file)
             result["made"].append(str(folder))
-            shutil.rmtree(item, ignore_errors=True)
         except Exception as exc:
             log.exception("movie: %s failed to render", bucket)
             result["failed"].append((bucket, str(exc)[:300]))

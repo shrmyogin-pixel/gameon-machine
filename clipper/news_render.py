@@ -71,7 +71,7 @@ def build_news_ass(info: dict, words: list, dur: float) -> str:
     subject = (info.get("subjects") or [info.get("headline") or info["hook"]])[0]
     kicker = info.get("badge") or badge_label(info.get("bucket", ""), info.get("kind", "news"), subject)
     source = _ass_text(mask(f"Source: {info['outlet']}"))
-    total = dur + TAIL_SECONDS
+    total = dur + float(info.get("tail", TAIL_SECONDS))
     cta_style = (f"Style: Cta,{f['head']},46,{WHITE},&H000000FF,{BLACK},&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n"
                  if info.get("layout") == "movie" and info.get("cta") else "")
     header = f"""[Script Info]
@@ -102,11 +102,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         shown_from = float(info.get("hook_seconds") or 0)
         words = [w for w in words if w[0] >= shown_from - 0.25]
     cta = info.get("cta") if movie else None               # {"from": seconds, "handle": "@..."}: the ending pill
-    captions_end = dur + 0.05
-    if cta:                                                # the pill takes the captions' place: nothing overlaps it
-        said = movie_cta.spoken_at(words)                  # the spoken line itself is never captioned
-        captions_end = float(cta["from"]) if said is None else min(float(cta["from"]), said)
-        words = [w for w in words if w[0] < captions_end - 0.05]
     if movie:                          # the title is gone, with no fade, before the first caption is on screen
         first = words[0][0] if words else total
         hook_end = _ass_time(min(float(info.get("hook_seconds") or total), first, total))
@@ -114,8 +109,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines = [headline.replace(f",{t1},Hook,", f",{hook_end},Hook,", 1),
              ev(3, "Kicker", W // 2, KICKER_Y, pop_tags(240, 60, 110), kicker),
              ev(0, "Src", MOVIE_SOURCE[0], MOVIE_SOURCE[1], "", source, an=1) if movie else ev(0, "Src", W // 2, 1330, "", source)]
-    lines += pop_caption_events(words, 0.0, captions_end, lang, y=MOVIE_CAPTION_Y if movie else CAPTION_Y, size=f["cap_size"],
-                                solid=movie)
+    captions = pop_caption_events(words, 0.0, total if movie else dur + 0.05, lang,
+                                  y=MOVIE_CAPTION_Y if movie else CAPTION_Y, size=f["cap_size"], solid=movie)
+    if cta:                                                # narration runs under the pill: its captions move above it
+        captions = [line.replace(f"\\pos({W // 2},{MOVIE_CAPTION_Y})", f"\\pos({W // 2},{movie_cta.CAPTION_Y_ABOVE})")
+                    if line.split(",")[2] > _ass_time(float(cta["from"])) else line for line in captions]
+    lines += captions
     if cta:
         lines += movie_cta.events(float(cta["from"]), total, _ass_text(cta["handle"]), f["head"])
     return header + "\n".join(lines) + "\n"
@@ -282,7 +281,7 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
     mp3 = folder / info.get("voice_file", "voiceover.mp3")
     if not mp3.is_file():
         raise RenderError(f"{mp3.name} is missing")
-    total = dur + TAIL_SECONDS
+    total = dur + float(info.get("tail", TAIL_SECONDS))
     ass = folder / "captions.ass"
     scrim = folder / "scrim.png"
     made: list[Path] = []
@@ -362,7 +361,7 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
             music_idx = next_idx
             next_idx += 1
             audio = music_lib.mix_graph(f"{voice_idx}:a", f"{music_idx}:a", voice_chain, gain, dur,
-                                        float(music_lib.settings(cfg)["final_lufs"]))
+                                        float(music_lib.settings(cfg)["final_lufs"]), loop=bool(info.get("loop")))
             music_info = {"title": music_lib.safe_title(track), "file": track.get("file"), "gain_db": round(gain, 1),
                           "start_s": start, "attribution": music_lib.attribution_line(track)}
         else:

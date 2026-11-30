@@ -107,6 +107,34 @@ def is_monochrome(frame) -> bool:
     return float(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[..., 1].mean()) < 12
 
 
+def close_up(frames: list) -> bool:
+    """A face so large that the lower-middle overlays would sit on it."""
+    import cv2
+    finder = _cascade()
+    for f in frames:
+        gray = cv2.cvtColor(cv2.resize(f, (640, max(round(f.shape[0] * 640 / f.shape[1]), 2))), cv2.COLOR_BGR2GRAY)
+        size = gray.shape[0] * 2 // 5
+        if len(finder.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(size, size))):
+            return True
+    return False
+
+
+def calm_ending(paths: list, last: int = 2) -> list:
+    """The same visuals with no close-up among the `last` ones (where the pill is) when others can take their place.
+    The opening visual never moves."""
+    out = list(paths)
+    tail = range(max(len(out) - last, 1), len(out))
+    close = {str(p) for p in out[1:] if close_up(first_frames(p))}
+    for i in tail:
+        if str(out[i]) not in close:
+            continue
+        for j in range(tail.start - 1, 0, -1):
+            if str(out[j]) not in close:
+                out[i], out[j] = out[j], out[i]
+                break
+    return out
+
+
 def face_first(paths: list) -> list:
     """The same visuals with the first one that opens on a face moved to the front (clips are looked at first)."""
     for i, path in sorted(enumerate(paths), key=lambda p: Path(p[1]).suffix.lower() != ".mp4"):

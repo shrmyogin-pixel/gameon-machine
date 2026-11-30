@@ -89,9 +89,9 @@ def parse(reply: str, count: int) -> dict[int, str]:
     out: dict[int, str] = {}
     for item in data["reject"]:
         n, why = (item.get("n"), item.get("why")) if isinstance(item, dict) else (None, None)
-        if not isinstance(n, int) or not 1 <= n <= count or why not in REASONS:
-            raise ValueError(f"bad entry: {str(item)[:80]}")
-        out[n - 1] = f"{why}: {str(item.get('what', ''))[:60]}"
+        if not isinstance(n, int) or not 1 <= n <= count or not isinstance(why, str) or not why.strip():
+            raise ValueError(f"bad entry: {str(item)[:80]}")          # a reason of its own still refuses the picture
+        out[n - 1] = f"{why.strip()[:30]}: {str(item.get('what', ''))[:60]}"
     return out
 
 

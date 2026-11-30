@@ -1,19 +1,15 @@
-"""CinemaSpark's ending: one spoken follow / subscribe line and the animated pill shown while it is said.
+"""CinemaSpark's ending: a silent animated Follow + Subscribe pill over the last seconds. Nothing about it is spoken,
+so the narration can end on a lead-in that runs straight into the opening hook when the Short repeats.
 
 The pill is drawn into the captions' ASS file (vector shapes, no extra input), so it renders the same on this PC and
-on a RunPod Pod. Movie Shorts only: gaming Shorts keep voice.md's closing rules and never get a call-to-action.
+on a RunPod Pod. Movie Shorts only: gaming Shorts never get a call-to-action.
 """
 from __future__ import annotations
 
-import re
-
 from .render import W, _ass_time
 
-# every line starts with "Follow", which is also how its start is found in the word timings; at most 7 words (2-3 s)
-CTA_LINES = ("Follow and subscribe to CinemaSpark for more.",
-             "Follow and subscribe to CinemaSpark, movie fans.",
-             "Follow and subscribe to CinemaSpark.")
-SHOW_MIN, SHOW_MAX = 2.0, 3.4        # seconds the pill is on screen, at the very end
+SHOW_SECONDS = 3.0                   # the pill is on screen for the final seconds
+CAPTION_Y_ABOVE = 1040               # where captions go while the pill is up: clear of it
 PILL_X, PILL_Y = W // 2, 1228        # the whole group stays inside y 1150-1350, clear of the right-hand buttons
 PILL_W, PILL_H = 640, 118
 HANDLE_Y = 1322
@@ -24,21 +20,8 @@ BELL = ("m 30 0 b 34 0 36 3 36 6 b 48 9 52 20 52 32 b 52 44 56 48 60 52 l 0 52 b
 CURSOR = "m 0 0 l 0 54 l 13 42 l 22 62 l 32 58 l 23 39 l 40 38"
 
 
-def line_for(hook: str, lines=CTA_LINES) -> str:
-    """The same Short always gets the same line; different hooks spread over the lines."""
-    return lines[sum(map(ord, hook)) % len(lines)]
-
-
-def spoken_at(words: list) -> float | None:
-    """When the call-to-action's first word is said (None = not found in the timings)."""
-    return next((float(w[0]) for w in reversed(words) if re.sub(r"\W", "", str(w[2])).lower() == "follow"), None)
-
-
-def starts_at(words: list, total: float) -> float:
-    """When the pill appears: as the call-to-action is spoken, always within the last SHOW_MIN..SHOW_MAX seconds."""
-    spoken = spoken_at(words)
-    at = total - 3.0 if spoken is None else spoken
-    return round(max(min(at, total - SHOW_MIN), total - SHOW_MAX, 0.0), 2)
+def starts_at(total: float) -> float:
+    return round(max(total - SHOW_SECONDS, 0.0), 2)
 
 
 def _pill_path(w: int, h: int) -> str:

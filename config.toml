@@ -97,8 +97,8 @@ render_on = "runpod"
 channel_name = "CinemaSpark"
 channel_handle = "@CinemaSparkTV"
 watermark_file = "assets/cinemaspark.png"     # drawn automatically; replace it with your own transparent logo
-script_min_words = 98                # hook + script, before the 7-9 word follow / subscribe line is added;
-script_max_words = 127               # a movie Short is always under 58 seconds
+script_min_words = 105               # about 40-52 seconds spoken; a movie Short is always under 58 seconds
+script_max_words = 135
 
 # ---- Breaking News Engine: python -m clipper news (feeds come from the [[feeds]] list below) ----
 [news]

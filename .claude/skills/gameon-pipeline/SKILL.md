@@ -132,9 +132,11 @@ Movie Shorts only; every gaming rule above is unchanged.
 - At least 10 visuals, every cut 2.5-4 s: muted clips first, stills filling the rest; otherwise the slot is skipped.
 - Channel: CinemaSpark, `@CinemaSparkTV` (its own text watermark, `assets/cinemaspark.png`; follow line in the
   description; channel tags first); gaming Shorts keep the Game On mark.
-- Ending (movie only, the one exception to `voice.md`'s closing rule): the writer's closing line, then a fixed spoken
-  follow / subscribe line (`movie_cta.CTA_LINES`, added by code), with an animated Follow + Subscribe pill for the
-  last 2-3.4 s inside y 1150-1350. No captions for that line or under the pill. Gaming Shorts never get a call-to-action.
+- Ending (movie only): nothing spoken wraps the Short up. The narration's last sentence is a lead-in ending "..." on a
+  connector word that runs into the opening hook when the Short repeats (`movie.LOOP_END`); sign-offs and any mention
+  of following or subscribing are refused. At most 0.15 s of quiet at the end, no music fades. A silent animated
+  Follow + Subscribe (`@CinemaSparkTV`) pill shows for the last 3 s (close-up faces are kept out of those shots) inside y 1150-1350; captions then sit at y 1040,
+  above it. Gaming Shorts never get a call-to-action.
 - Captions: no fade and no two lines at once.
 - Frame check (`movie_vet.py`): before rendering, Claude looks at a numbered sheet of every candidate; watermarks, logo
   or title cards, posters, event photos, other productions and repeats of a shot already kept (stills are compared with the kept
@@ -146,6 +148,8 @@ Movie Shorts only; every gaming rule above is unchanged.
   `data/competitor_benchmarks.json`; competitor activity adds at most 1 to buzz (still capped); only counts, never
   their titles, reach the writer. `python -m clipper competitors` lists candidates with ai and pre scores.
 - No film twice in a batch or within `film_repeat_days` (3), any angle; vague tease hooks are refused.
+- A film with too few clean pictures is passed over for 24 h and the batch writes, voices and renders the next
+  candidate, 3 films per slot at most (never in place of a `--film` chosen by hand, never for the roundup).
 - Framing (`movie_frame.py`): full-bleed 9:16, no bars, face or action in the upper middle, slow pan / zoom. Title
   cards, tall posters, interviews and featurettes are rejected. Captions and pill do not move.
 - Films come from the trend radar (`movie_trends.py`): Wikipedia page views, Netflix Top 10, US box office, trade

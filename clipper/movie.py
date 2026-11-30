@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import competitor_intel, db, movie_cta, factcheck, hookbank, movie_trends, newsimage, promo, watchlist
+from . import competitor_intel, db, factcheck, hookbank, movie_trends, newsimage, promo, watchlist
 from .config import PROJECT_ROOT, Config, expand_path
 from .hookscore import banned_in, closer_banned, names_subject, opener_of, rank_hooks, words_of
 from .lifecycle import clean_link, story_keys
@@ -60,6 +60,13 @@ HOOK_MAX_WORDS = 9
 
 class MovieError(Exception):
     pass
+
+
+class NoFootage(MovieError):
+    """The script is fine but there are too few clean pictures of its film to show it."""
+
+
+NO_FOOTAGE_HOURS = 24          # such a film is passed over this long; trailers and stills appear over time
 
 
 @dataclass
@@ -114,8 +121,8 @@ def load_watchlist(path: Path | None = None) -> dict:
 
 def settings(cfg: Config) -> dict:
     return {"voice_ref": "voices/my_voice.wav", "voice_clone_command": [], "voice_clone_timeout": 900,
-            "script_min_words": 98, "script_max_words": 127, "render_on": "local", "channel_name": "CinemaSpark",
-            "channel_handle": "@CinemaSparkTV", "cta_lines": list(movie_cta.CTA_LINES),
+            "script_min_words": 105, "script_max_words": 135, "render_on": "local", "channel_name": "CinemaSpark",
+            "channel_handle": "@CinemaSparkTV",
             "watermark_file": "assets/cinemaspark.png", **cfg.raw.get("movie", {})}
 
 
@@ -439,7 +446,8 @@ OPENING 2 SECONDS (this decides whether people stay)
 RULES
 - Use ONLY facts in the source rows. Never add a name, date, number, score or quote from memory. Say "reportedly" or "rumour" for anything unconfirmed. Do not repeat five or more words in a row from a source headline.
 - Never gambling, hate, harassment, anything about minors in an unsafe way, graphic description of violence, a real person's private life, adverts, deals or affiliate links. Reply with skip if the story is one of these.
-- script_body is the spoken text AFTER the hook, {bmin}-{bmax} words, plain text, no emoji, no profanity. The first sentence adds a NEW fact. The last sentence is a closing line of at most 12 words: a twist, a debate question or a loop line. Never ask viewers to follow, like or subscribe: the channel's own call-to-action is added after your closing line.
+- script_body is the spoken text AFTER the hook, {bmin}-{bmax} words, plain text, no emoji, no profanity. The first sentence adds a NEW fact. 
+- THE ENDING IS A LOOP (this replaces the voice file's closing rules). The Short replays on its own, so the LAST sentence of script_body is an unfinished lead-in of 3-12 words that ends with "..." on a connector word (why, because, how, if, when, so, that, what, asking, and, but). Read it and then your FIRST hook straight on: they must flow as one thought, e.g. "And that is exactly why..." then "You missed this in Cars." Land the payoff in the sentence before it. No summary, verdict, question to the audience, sign-off or wrap-up, and never mention following, liking, subscribing, comments or the channel.
 - hooks: exactly 5 different hooks of 5-9 words (spoken in the first 2 seconds). The FIRST one takes the angle and shape of this pattern, not its exact words, with the placeholders filled from the source: "{pattern}". Set hook_pattern to "{pattern_id}". Name the film in the hook.
 - Do not open any hook with these words, already used in this batch: {openers}
 - films: the film title(s) the Short is about, exactly as written in the source (used to find footage). Main film first.
@@ -546,6 +554,13 @@ VAGUE = re.compile(r"won'?t believe|changed everything|what happened next|(?:thi
                    r"you need to see this", re.I)
 
 
+# the narration ends on a lead-in the replayed hook completes; nothing wraps the Short up
+LOOP_END = re.compile(r"\b(?:why|because|how|when|if|so|that|what|where|until|unless|and|but|like|whether|which|asking|"
+                      r"ask|wonder|wondering|exactly|then|as|is)\s*\.\.\.\s*$", re.I)
+SIGN_OFF = re.compile(r"\bsubscri|\bfollow (?:and|for|us|me|along|the channel|cinema)|cinema ?spark|thanks? (?:you )?for "
+                      r"watching|see you (?:next|soon)|stay tuned|in the comments|let (?:me|us) know|drop a comment", re.I)
+
+
 def branded(items: list[str], own: list[str]) -> list[str]:
     """The channel's tags first, once each."""
     have = {x.lower() for x in own}
@@ -602,8 +617,12 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
         raise MovieError("name the film in the hook or in the first sentence")
     if bad := banned_in(body) + closer_banned(body):
         raise MovieError("banned filler or generic outro: " + ", ".join(bad))
-    if re.search(r"\bsubscri|\bfollow (and|for|us|me|the channel|cinema)", body, re.I):
-        raise MovieError("do not write a follow / subscribe line; it is added automatically")
+    body = body.replace("\u2026", "...").strip()
+    if SIGN_OFF.search(body):
+        raise MovieError("no sign-off or call-to-action: never mention following, subscribing, comments or the channel")
+    if not LOOP_END.search(body):
+        raise MovieError('the last sentence must be a lead-in ending with "..." on a connector word (why, because, how, '
+                         'if, when, so, that) that flows into the first hook')
     if len(words_of(re.split(r"(?<=[.!?])\s+", body.strip())[-1])) > 14:
         raise MovieError("the closing line must be at most 12 words")
     words = chosen.words + len(body.split())
@@ -617,13 +636,9 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
     reasons = [str(d.get("mature_reason") or "")] if d.get("mature") is True else []
     reasons += sorted({m.group(0).lower() for m in MATURE.finditer(" ".join(x.text for x in used))})
     script = chosen.hook if chosen.hook[-1] in ".!?" else chosen.hook + "."
-    body = body.strip()
-    if body[-1] not in ".!?\"'":
-        body += "."
-    cta = movie_cta.line_for(chosen.hook, s["cta_lines"])
     description = _text(d, "description", 5, 90).splitlines()[0]
     draft = Draft(bucket=name, badge=bucket["badge"], sources=used, films=films, hook=chosen.hook,
-                  hook_pattern=pattern["id"], script=f"{script} {body} {cta}", headline=_text(d, "headline", 8, 70),
+                  hook_pattern=pattern["id"], script=f"{script} {body}", headline=_text(d, "headline", 8, 70),
                   title=_text(d, "title", 10, 60), description=description,
                   tags=branded(_list(d, "tags", 8, 15), [s["channel_name"], s["channel_handle"].lstrip("@")]),
                   hashtags=branded(["#" + h.lstrip("#").replace(" ", "") for h in _list(d, "hashtags", 0, 8)],
@@ -640,6 +655,22 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
     return draft
 
 
+def without_footage(cfg: Config, now: datetime | None = None) -> set[str]:
+    """Films (normalized) a render recently could not illustrate."""
+    now = now or datetime.now(timezone.utc)
+    rows = _read_json(work_dir(cfg) / "no_footage.json", {})
+    return {film for film, at in rows.items() if now - datetime.fromisoformat(at) < timedelta(hours=NO_FOOTAGE_HOURS)}
+
+
+def note_no_footage(cfg: Config, film: str) -> None:
+    key = movie_trends.norm(film)
+    if not key:
+        return
+    path = work_dir(cfg) / "no_footage.json"
+    rows = {k: v for k, v in _read_json(path, {}).items() if k in without_footage(cfg)}
+    write_json(path, {**rows, key: datetime.now(timezone.utc).isoformat()})
+
+
 def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: list[str], radar: dict | None = None,
                 past: list | None = None, film: str = "", remake: bool = False) -> Draft:
     """The strongest candidate that is not a repeat and gives a script passing every check. Raises MovieError."""
@@ -651,10 +682,15 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
     name = bucket["name"]
     days = int(wl["settings"].get("film_repeat_days", 0))
     tried, last = 0, "no trending, suitable source found"
+    bare = set() if film or name == "announcements_roundup" else without_footage(cfg)    # --film = asked for by hand
     for sources in source_sets(cfg, wl, bucket, radar, film):
         first = sources[0]
         if name != "announcements_roundup":
             about = [first.film or first.signals.get("film", "")]
+            if movie_trends.norm(about[0]) in bare:
+                last = f"{about[0]} had too little clean footage today"
+                log.info("movie: %s: skipped: %s", name, last)
+                continue
             if repeat := duplicate_of(past, about, name, [first.link], days=days):
                 log.info("movie: %s: skipped: %s", name, repeat)
                 last = repeat
@@ -673,6 +709,8 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                     last = "the writer skipped the source"
                     break
                 films = draft.films if name == "announcements_roundup" else draft.films[:1]
+                if movie_trends.norm(films[0]) in bare:
+                    raise MovieError(f"{films[0]} had too little clean footage today; pick another film or skip")
                 if repeat := duplicate_of(past, films, name, [s.link for s in draft.sources], draft.hook, days):
                     raise MovieError(f"this repeats an earlier Short: {repeat}")
                 return draft
@@ -740,6 +778,47 @@ def clone_voice(cfg: Config, text_file: Path, voice_ref: Path, out: Path) -> Non
         raise MovieError(f"voice cloning failed (exit {code}): {output.strip()[-200:]}")
 
 
+LEAD_KEEP, TAIL_KEEP = 0.03, 0.05       # seconds of quiet left around the voice, so the loop has no gap
+QUIET = 0.008                           # of full scale (about -42 dB): below this nothing is heard
+
+
+def trim_silence(wav: Path, words: list, dur: float) -> tuple[list, float]:
+    """Cut the quiet before and after the voice and move the word timings with it. On any problem nothing changes."""
+    import wave
+
+    import numpy as np
+    try:
+        with wave.open(str(wav), "rb") as f:
+            params = f.getparams()
+            data = f.readframes(params.nframes)
+        if params.sampwidth != 2:
+            return words, dur
+        samples = np.frombuffer(data, np.int16).reshape(-1, params.nchannels)
+        loud = np.flatnonzero(np.abs(samples.astype(np.int32)).max(axis=1) > QUIET * 32767)
+        if not len(loud):
+            return words, dur
+        rate = params.framerate
+        start = max(int(loud[0]) - int(LEAD_KEEP * rate), 0)
+        end = min(int(loud[-1]) + 1 + int(TAIL_KEEP * rate), len(samples))
+        with wave.open(str(wav), "wb") as f:
+            f.setparams(params)
+            f.writeframes(samples[start:end].tobytes())
+    except (OSError, EOFError, ValueError, wave.Error) as exc:
+        log.warning("movie: the voiceover's ends were not trimmed (%s)", exc)
+        return words, dur
+    shift, length = start / rate, (end - start) / rate
+    moved = [[round(min(max(w[0] - shift, 0.0), length), 3), round(min(max(w[1] - shift, 0.0), length), 3), *w[2:]]
+             for w in words]
+    return moved, round(length, 3)
+
+
+FASTEST_WORDS = 4.5             # words a second; a take faster than this lost part of the script
+
+
+def cut_off(script: str, seconds: float) -> bool:
+    return len(script.split()) > max(seconds, 0.1) * FASTEST_WORDS
+
+
 def make_voice(cfg: Config, script: str, folder: Path, voice_ref: Path, max_seconds: float) -> tuple[list, float, str]:
     """-> (word timings, seconds, voice used). Writes folder/voiceover.wav. Raises MovieError."""
     from .news import NewsError, get_words, synthesize
@@ -765,6 +844,12 @@ def make_voice(cfg: Config, script: str, folder: Path, voice_ref: Path, max_seco
             log.info("movie: voice: edge-tts (%s)", why)
             used = synthesize(cfg, script, mp3)
         dur = probe_duration(cfg, mp3)
+        if cut_off(script, dur):
+            log.warning("movie: the take is only %.1fs, part of the script is missing; voicing it again", dur)
+            used = synthesize(cfg, script, mp3)
+            dur = probe_duration(cfg, mp3)
+            if cut_off(script, dur):
+                raise MovieError(f"the voiceover is cut off ({dur:.1f}s for {len(script.split())} words)")
         limit = max_seconds - TAIL_SECONDS - 0.2
         if dur > limit and used == "cloned voice":
             log.warning("movie: the cloned take is %.1fs, too long; using edge-tts instead", dur)
@@ -781,6 +866,7 @@ def make_voice(cfg: Config, script: str, folder: Path, voice_ref: Path, max_seco
         raise MovieError(f"voiceover is {dur:.1f}s; the Short must stay under {max_seconds:g}s")
     _ffmpeg(cfg, ["-i", mp3, "-vn", "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", wav], timeout=120)
     mp3.unlink(missing_ok=True)
+    words, dur = trim_silence(wav, words, dur)
     return words, dur, used
 
 
@@ -795,6 +881,46 @@ def from_json(d: dict) -> Draft:
     sources = [Source(**{**s, "published": datetime.fromisoformat(s["published"]) if s["published"] else None})
                for s in d["sources"]]
     return Draft(**{**d, "sources": sources})
+
+
+def current_radar(cfg: Config, wl: dict) -> dict:
+    """The trend radar with competitor activity and the writer's notes."""
+    bench = competitor_intel.benchmarks(cfg, wl)
+    radar = competitor_intel.apply(movie_trends.radar(cfg, wl), bench)
+    radar["notes"] = competitor_intel.writer_notes(bench)
+    return radar
+
+
+def voiced_item(cfg: Config, draft: Draft, folder: Path, voice_ref: Path, max_seconds: float) -> None:
+    """The voiceover and item.json of one queued Short."""
+    folder.mkdir(parents=True, exist_ok=True)
+    words, dur, voice = make_voice(cfg, draft.script, folder, voice_ref, max_seconds)
+    write_json(folder / "item.json", {"draft": to_json(draft), "words": words, "duration": dur, "voice": voice})
+    log.info("movie: %s voiced (%.1fs, %s): %s", draft.bucket, dur, voice, draft.title)
+
+
+def replacement(cfg: Config, wl: dict, name: str, queue: dict, label: str, max_seconds: float,
+                bank_file: Path | None = None) -> Path:
+    """Another candidate for a slot whose film had no footage: written, checked and voiced -> its queue folder."""
+    bank = active_bank(seed_hook_bank(cfg, wl, bank_file), wl)
+    bucket = next(b for b in wl["buckets"] if b["name"] == name)
+    pattern = hookbank.choose(bank, name)
+    if not pattern:
+        raise MovieError("data/hook_bank.json has no hook pattern for this bucket")
+    past, openers = history(cfg), []
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    for other in queue.get("items", []):                       # nothing another queued slot is about
+        queued = _read_json(Path(other) / "item.json", {}).get("draft")
+        if queued:
+            past += [{"film": x, "angle": queued["bucket"], "url": "", "hook": queued["hook"], "created": now}
+                     for x in queued["films"][:1]]
+            openers.append(opener_of(queued["hook"]))
+    draft = write_draft(cfg, wl, bucket, pattern, openers, current_radar(cfg, wl), past)
+    log.info("movie: %s: AI %.1f, pre-score %.1f (%s)", name, draft.score, draft.pre_score, draft.signals.get("why", ""))
+    folder = work_dir(cfg) / "queue" / f"{queue.get('run_id', 'run')}-{label}-{name}"
+    voice_ref = Path(queue.get("voice_ref") or expand_path(str(settings(cfg)["voice_ref"])))
+    voiced_item(cfg, draft, folder, voice_ref, min(float(max_seconds), MAX_SECONDS))
+    return folder
 
 
 def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[str] | None = None, dry_run: bool = False,
@@ -812,12 +938,11 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
         bank = seed_hook_bank(cfg, wl, bank_file)
     bank = active_bank(bank, wl)
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
-    queue = {"run_id": run_id, "max_seconds": max_seconds, "items": [], "failed": [], "drafts": []}
+    queue = {"run_id": run_id, "max_seconds": max_seconds, "items": [], "failed": [], "drafts": [],
+             "film": film, "voice_ref": str(voice_ref)}
     if film and len(slots) != 1:
         raise MovieError("--film needs exactly one --bucket")
-    bench = competitor_intel.benchmarks(cfg, wl)
-    radar = competitor_intel.apply(movie_trends.radar(cfg, wl), bench)
-    radar["notes"] = competitor_intel.writer_notes(bench)
+    radar = current_radar(cfg, wl)
     past = history(cfg)
     openers: list[str] = []
     for n, bucket in enumerate(slots, start=1):
@@ -838,11 +963,8 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
             if dry_run:
                 continue
             folder = work_dir(cfg) / "queue" / f"{run_id}-{n}-{name}"
-            folder.mkdir(parents=True, exist_ok=True)
-            words, dur, voice = make_voice(cfg, draft.script, folder, voice_ref, max_seconds)
-            write_json(folder / "item.json", {"draft": to_json(draft), "words": words, "duration": dur, "voice": voice})
+            voiced_item(cfg, draft, folder, voice_ref, max_seconds)
             queue["items"].append(str(folder))
-            log.info("movie: %s voiced (%.1fs, %s): %s", name, dur, voice, draft.title)
         except Exception as exc:
             if not isinstance(exc, MovieError):
                 log.exception("movie: %s failed", name)
