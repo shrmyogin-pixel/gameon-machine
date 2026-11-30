@@ -29,7 +29,7 @@ log = logging.getLogger("clipper")
 
 WATCHLIST_FILE = PROJECT_ROOT / "config" / "movie_watchlist.json"
 BUCKET_NAMES = ("announcements_roundup", "critic_consensus", "audience_split", "micro_essay", "global_cinema",
-                "aged_audit", "easter_eggs", "ending_explained", "box_office_news")
+                "aged_audit", "easter_eggs", "ending_explained", "box_office_news", "cinema_experiments")
 MAX_SECONDS = 58.0             # hard ceiling of a movie Short, tail included
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 SOURCE_CHARS = 14000           # source text shown to the writer per Short
@@ -40,6 +40,17 @@ TECHNIQUES = {"lighting": r"\b(light(?:ing|s|ed)?|lit|shadows?|exposure)\b",
               "editing": r"\b(edit(?:ing|ed|or)?|cuts?|montage|long takes?|one[- ]shot|single shot)\b",
               "framing": r"\b(fram(?:e|ed|ing)|composition|aspect ratio|lens(?:es)?|camera|shots?)\b",
               "sound": r"\b(sound|score|music|audio|silence|mix(?:ing)?)\b"}
+# cinema_experiments: what the source must actually describe, by the type the writer names
+EXPERIMENTS = {
+    "reaction": re.compile(r"unscripted|improvis|(?:genuine|real) (?:surprise|reaction|shock|fear|terror)|reaction[s]? (?:was|were) "
+                           r"(?:real|genuine)|(?:was|were) not (?:told|warned|informed)|without (?:telling|warning)|did not know "
+                           r"(?:what|when|that)|on (?:the )?count of", re.I),
+    "preparation": re.compile(r"stayed in character|method act|in character (?:between|off)|(?:lost|gained|shed) (?:about |around "
+                              r"|over |nearly )?\d+ ?(?:pounds|lb|kg|kilograms)|(?:months|weeks) of (?:training|preparation)|trained "
+                              r"for|learn(?:ed)? to (?:play|fly|speak|dive|fight)", re.I),
+    "illusion": re.compile(r"forced perspective|rotating (?:set|room|corridor|hallway|centrifuge)|centrifuge|practical effects?|"
+                           r"in[- ]camera|miniatures?|parabolic|weightless|bullet time|optical illusion|camera trick", re.I),
+}
 CRITIC_AGGREGATE = re.compile(r"\b(rotten tomatoes|metacritic)\b", re.I)
 AUDIENCE_MEASURE = re.compile(r"\b(cinemascore|posttrak|audience score|audiences? polled|exit poll\w*)\b", re.I)
 MATURE = re.compile(r"\b(gore|gory|graphic violence|bloody violence|nudity|sex scenes?|sexual content|sexually explicit)\b", re.I)
@@ -115,7 +126,7 @@ def load_watchlist(path: Path | None = None) -> dict:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise MovieError(f"cannot read {path.name}: {str(exc)[:120]}")
     if sorted(names) != sorted(BUCKET_NAMES):
-        raise MovieError(f"{path.name} must list each of the 9 buckets exactly once: {', '.join(BUCKET_NAMES)}")
+        raise MovieError(f"{path.name} must list each of the {len(BUCKET_NAMES)} buckets exactly once: {', '.join(BUCKET_NAMES)}")
     return data
 
 
@@ -319,7 +330,8 @@ def feed_sources(cfg: Config, wl: dict, bucket: dict, radar: dict, now: datetime
     return out
 
 
-RELEASED_ONLY = ("critic_consensus", "audience_split", "ending_explained", "micro_essay", "aged_audit")
+RELEASED_ONLY = ("critic_consensus", "audience_split", "ending_explained", "micro_essay", "aged_audit",
+                 "cinema_experiments")
 
 
 def trending_articles(wl: dict, bucket: dict, radar: dict, now: datetime | None = None) -> list[tuple[str, dict]]:
@@ -346,6 +358,23 @@ def trending_articles(wl: dict, bucket: dict, radar: dict, now: datetime | None 
         out += [(a, {"velocity": 0.0, "recency": 0.0, "buzz": 0.0, "film": film_name(a), "why": "catalog list"})
                 for a in bucket.get("films") or []]
     return out
+
+
+def evergreen_articles(bucket: dict, now: datetime | None = None) -> list[tuple[str, dict]]:
+    """The bucket's own films, for buckets about documented film history ("evergreen": true): the ones people are
+    reading about most right now come first, scored like any trend."""
+    if not bucket.get("evergreen"):
+        return []
+    now = now or datetime.now(timezone.utc)
+    titles = bucket.get("films") or []
+    views = movie_trends._safe("page view", lambda: movie_trends.page_views(titles), {}) if titles else {}
+    rows = []
+    for title in titles:
+        parts = movie_trends.score_parts({"views": views.get(title, [])}, now)
+        why = f"known on-set story; {parts['views_per_day']:,} Wikipedia views a day ({parts['view_ratio']}x its usual)"
+        rows.append((title, {"velocity": parts["velocity"], "recency": parts["recency"], "buzz": parts["buzz"],
+                             "film": film_name(title), "why": why}))
+    return sorted(rows, key=lambda r: -(r[1]["velocity"] + r[1]["recency"] + r[1]["buzz"]))
 
 
 def article_source(cfg: Config, bucket: dict, article: str, signals: dict) -> Source | None:
@@ -387,7 +416,10 @@ def source_sets(cfg: Config, wl: dict, bucket: dict, radar: dict, film: str = ""
             return
         for row in rows[:FEED_ROWS]:
             yield [_with_article(row, timeout, SOURCE_CHARS)]
-    for article, signals in trending_articles(wl, bucket, radar)[:20]:
+    candidates = trending_articles(wl, bucket, radar)[:20]
+    have = {movie_trends.norm(a) for a, _ in candidates}
+    candidates += [c for c in evergreen_articles(bucket) if movie_trends.norm(c[0]) not in have]
+    for article, signals in candidates:
         source = article_source(cfg, bucket, article, signals)
         if source:
             yield [source]
@@ -407,6 +439,8 @@ def source_gap(bucket: str, sources: list) -> str:
         return "no critic aggregate plus audience measure in the source"
     if bucket == "critic_consensus" and not CRITIC_AGGREGATE.search(text):
         return "no critic aggregate in the source"
+    if bucket == "cinema_experiments" and not any(r.search(text) for r in EXPERIMENTS.values()):
+        return "the source describes no on-set experiment"
     return ""
 
 
@@ -420,6 +454,7 @@ TASKS = {
     "aged_audit": "Re-evaluate this film after release, or compare an early casting or script plan with the final cut, using only what the source says.",
     "easter_eggs": "Point out hidden details, references and callbacks the source describes, in order. If the source describes none, reply with skip.",
     "ending_explained": "Explain this film's ending (or post-credits scene) clearly. State what happens, then what it means; mark interpretation as interpretation. This contains spoilers.",
+    "cinema_experiments": "Tell ONE behind-the-scenes filmmaking experiment from this film that the source itself describes. Put its type in 'experiment': 'reaction' (a real, unscripted actor reaction that stayed in the cut), 'preparation' (an unusual actor preparation or method experiment) or 'illusion' (a director's practical camera, set or physics trick). Say what they did, why, and what the viewer sees on screen because of it. If the source only says something is rumoured or reported, say so. State a weight change or risky preparation only as a fact, never as something to admire or copy. If the only story involves injury, real distress, abuse, mistreatment or harm to an animal, reply with skip. If the hook pattern's angle does not fit what happened, keep its shape but tell the truth.",
     "box_office_news": "Analyse this casting, delay or box-office story: what happened, the figures given, and why it matters. If the row is gossip with no film news, reply with skip.",
 }
 
@@ -455,7 +490,7 @@ RULES
 - mature: true when the film's footage may show gore, graphic violence, nudity or sexual content; say why in mature_reason.
 
 Reply with STRICT JSON only. Either {{"skip": "why"}} or
-{{"films": ["..."], "source_ids": [1], "technique": "", "critics": [], "hooks": ["","","","",""], "hook_pattern": "{pattern_id}", "script_body": "...", "headline": "max 70 chars", "title": "25-60 chars", "description": "one line, max 90 chars", "tags": ["8-15 tags"], "hashtags": ["#..."], "score": 6, "score_reason": "...", "mature": false, "mature_reason": "", "sensitive": false, "sensitive_reason": ""}}"""
+{{"films": ["..."], "source_ids": [1], "technique": "", "experiment": "", "critics": [], "hooks": ["","","","",""], "hook_pattern": "{pattern_id}", "script_body": "...", "headline": "max 70 chars", "title": "25-60 chars", "description": "one line, max 90 chars", "tags": ["8-15 tags"], "hashtags": ["#..."], "score": 6, "score_reason": "...", "mature": false, "mature_reason": "", "sensitive": false, "sensitive_reason": ""}}"""
 
 
 def angle_for(wl: dict, sources: list) -> dict:
@@ -540,6 +575,12 @@ def fact_problems(bucket: str, draft: Draft, data: dict, min_critics: int) -> li
     if bucket == "audience_split" and not (CRITIC_AGGREGATE.search(draft.script)
                                            and re.search(r"\b(cinemascore|posttrak|audience)", draft.script, re.I)):
         problems.append("the script must name both the critics' score and the audience measure")
+    if bucket == "cinema_experiments":
+        kind = str(data.get("experiment") or "").lower()
+        if kind not in EXPERIMENTS:
+            problems.append("'experiment' must be reaction, preparation or illusion")
+        elif not EXPERIMENTS[kind].search(source):
+            problems.append(f"the source describes no {kind} experiment")
     if bucket == "micro_essay":
         technique = str(data.get("technique") or "").lower()
         if technique not in TECHNIQUES:

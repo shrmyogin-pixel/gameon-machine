@@ -121,12 +121,16 @@ These are fixed. Change one only when the user explicitly asks for that change; 
 - **Reject** and **Mark Uploaded** delete the clip folder immediately (`lifecycle.discard`), after the story is
   recorded so it is never made again. Copies in `data/exports` are never touched.
 
-## Movie mode (`movie.bat`, `movie9.bat`)
+## Movie mode (`movie.bat`, `movie10.bat`)
 Movie Shorts only; every gaming rule above is unchanged.
-- `movie.bat` = 3 Shorts, `movie.bat 9` / `all` / `full` = 9, `movie.bat N` (1-9), `--bucket NAME`, `--dry-run`.
+- `movie.bat` = 3 Shorts, `movie.bat 10` / `all` / `full` = 10 (also `movie10.bat`, `movie9.bat`), `movie.bat N` (1-10), `--bucket NAME`, `--dry-run`.
   Order: doctor, `movie-tts` (every voiceover), `movie-batch` (renders, below-normal, one at a time), `movie-qa`.
-- Nine buckets, one Short each per batch (`config/movie_watchlist.json`): announcements_roundup, critic_consensus,
-  audience_split, micro_essay, global_cinema, aged_audit, easter_eggs, ending_explained, box_office_news.
+- Ten buckets, one Short each per batch (`config/movie_watchlist.json`): announcements_roundup, critic_consensus,
+  audience_split, micro_essay, global_cinema, aged_audit, easter_eggs, ending_explained, box_office_news, cinema_experiments (pill `ON-SET EXPERIMENTS`).
+- cinema_experiments: one documented on-set experiment (real reaction, actor preparation, or practical illusion) the
+  source itself describes (`movie.EXPERIMENTS`); never injury, real distress, mistreatment or animal harm, and risky
+  preparation is never praised. Released films only. It is the one bucket with its own film list (`"evergreen"`),
+  used after the trending films, because trending titles rarely document such stories yet.
 - Under 58 s (`movie.MAX_SECONDS`), 1080x1920, same encoder, captions and yellow pill (pill words per bucket).
 - Source video audio is always stripped; sound is the voiceover and the credited music bed.
 - At least 10 visuals, every cut 2.5-4 s: muted clips first, stills filling the rest; otherwise the slot is skipped.

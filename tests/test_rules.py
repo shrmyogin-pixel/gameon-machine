@@ -21,6 +21,11 @@ class LockedPipelineRules(unittest.TestCase):
         self.assertEqual((movie_batch.MIN_CLIPS, movie_batch.CUT_MIN, movie_batch.CUT_MAX), (10, 2.5, 4.0))
         wl = movie.load_watchlist()
         self.assertEqual([b["name"] for b in wl["buckets"]], list(movie.BUCKET_NAMES))
+        self.assertEqual(len(movie.BUCKET_NAMES), 10)
+        extra = wl["buckets"][-1]
+        self.assertEqual((extra["name"], extra["badge"]), ("cinema_experiments", "ON-SET EXPERIMENTS"))
+        self.assertEqual([b["name"] for b in wl["buckets"] if b.get("evergreen")], ["cinema_experiments"])
+        self.assertFalse(wl["settings"]["catalog_fallback"])
         self.assertGreaterEqual(wl["settings"]["min_critics"], 10)
 
     def test_only_movie_shorts_show_the_follow_pill_and_none_speak_it(self):

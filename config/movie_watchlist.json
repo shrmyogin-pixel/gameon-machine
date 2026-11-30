@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_note": "Movie batch: one Short per bucket, in this order. Films come from the trend radar (clipper/movie_trends.py); the 'films' lists are used only when settings.catalog_fallback is true. 'feeds' name entries of the top-level 'feeds' map.",
+  "_note": "Movie batch: one Short per bucket (10), in this order. Films come from the trend radar (clipper/movie_trends.py); the 'films' lists are used only when settings.catalog_fallback is true, or by a bucket marked 'evergreen' (documented film history) after the trending films. 'feeds' name entries of the top-level 'feeds' map.",
   "settings": {
     "feed_hours": 96,
     "min_critics": 10,
@@ -87,6 +87,13 @@
       "feeds": ["Variety", "Deadline", "The Hollywood Reporter", "Collider", "Koimoi"],
       "keywords": "box office|opening weekend|grosses|crosses \\$|milestone|delayed|pushed back|moves to 20|joins .{0,40}cast|cast as",
       "films": []
+    },
+    {
+      "name": "cinema_experiments",
+      "badge": "ON-SET EXPERIMENTS",
+      "evergreen": true,
+      "sections": ["Filming", "Principal photography", "Production", "Casting", "Preparation", "Special effects", "Visual effects", "Effects", "Cinematography", "Stunts", "Design"],
+      "films": ["Alien (film)", "Apollo 13 (film)", "Inception", "The Matrix", "Interstellar (film)", "2001: A Space Odyssey", "Gravity (2013 film)", "Tenet (film)", "Cast Away"]
     }
   ],
   "hook_patterns": [
@@ -107,6 +114,9 @@
     {"id": "mv2_ending_01", "bucket": "ending_explained", "pattern": "Did you really understand the end of [film]?"},
     {"id": "mv2_ending_02", "bucket": "ending_explained", "pattern": "[Film]'s last scene is not what you think"},
     {"id": "mv2_boxoffice_01", "bucket": "box_office_news", "pattern": "Nobody saw this coming for [film]"},
-    {"id": "mv2_boxoffice_02", "bucket": "box_office_news", "pattern": "[Film] just pulled off something wild"}
+    {"id": "mv2_boxoffice_02", "bucket": "box_office_news", "pattern": "[Film] just pulled off something wild"},
+    {"id": "mv2_exp_01", "bucket": "cinema_experiments", "pattern": "That reaction in [film] was not acting"},
+    {"id": "mv2_exp_02", "bucket": "cinema_experiments", "pattern": "How did [film] pull off this trick?"},
+    {"id": "mv2_exp_03", "bucket": "cinema_experiments", "pattern": "[Actor] actually did this for [film]"}
   ]
 }

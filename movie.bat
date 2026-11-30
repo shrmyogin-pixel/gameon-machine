@@ -1,5 +1,5 @@
 @echo off
-rem Movie Shorts. movie.bat = 3 (safe test), movie.bat 9 / all / full, movie.bat N, --bucket NAME, --dry-run
+rem Movie Shorts. movie.bat = 3 (safe test), movie.bat 10 / all / full, movie.bat N, --bucket NAME, --dry-run
 rem All voiceovers are made first, then rendered one at a time. Nothing is uploaded.
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
@@ -23,8 +23,8 @@ set "FIRST=%~1"
 if not defined FIRST goto :parse_args
 if "%FIRST:~0,2%"=="--" goto :parse_args
 set "COUNT=%FIRST%"
-if /I "%FIRST%"=="all" set "COUNT=9"
-if /I "%FIRST%"=="full" set "COUNT=9"
+if /I "%FIRST%"=="all" set "COUNT=10"
+if /I "%FIRST%"=="full" set "COUNT=10"
 shift
 
 :parse_args
@@ -35,9 +35,9 @@ shift
 goto :parse_args
 :args_done
 
-echo %COUNT%| findstr /R /X "[1-9]" >nul
+echo %COUNT%| findstr /R /X "[1-9] 10" >nul
 if errorlevel 1 (
-    echo [ERROR] The count must be 1-9, all or full.
+    echo [ERROR] The count must be 1-10, all or full.
     exit /b 2
 )
 

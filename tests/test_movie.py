@@ -1,4 +1,4 @@
-"""Movie mode: movie.bat arguments and order, 9-bucket round-robin, the under-58 s cap, muted source video, source checks,
+"""Movie mode: movie.bat arguments and order, 10-bucket round-robin, the under-58 s cap, muted source video, source checks,
 hook bank and dashboard bookkeeping. No network, no Claude, no real renders."""
 import json
 import os
@@ -40,7 +40,7 @@ sys.exit(int(os.environ.get("FAIL_" + args[0].replace("-", "_").upper(), "0")))
 class MovieBat(unittest.TestCase):
     def run_bat(self, *args, name="movie.bat", **env):
         root = Path(self.tmp.name)
-        for f in ("movie.bat", "movie9.bat"):
+        for f in ("movie.bat", "movie9.bat", "movie10.bat"):
             shutil.copyfile(PROJECT_ROOT / f, root / f)
         (root / "clipper").mkdir(exist_ok=True)
         (root / "config").mkdir(exist_ok=True)
@@ -80,15 +80,16 @@ class MovieBat(unittest.TestCase):
         self.assertEqual(self.priority["movie-batch"], 0x4000)                  # BELOW_NORMAL_PRIORITY_CLASS
 
     def test_counts(self):
-        for args, want in ((["9"], "9"), (["all"], "9"), (["FULL"], "9"), (["5"], "5")):
+        for args, want in ((["9"], "9"), (["10"], "10"), (["all"], "10"), (["FULL"], "10"), (["5"], "5")):
             self.assertEqual(self.run_bat(*args), 0, args)
             self.assertEqual(self.option("movie-tts", "--count"), want, args)
             self.assertNotIn(args[0], self.calls[1][self.calls[1].index("--hook-bank") + 2:], args)
-        self.assertEqual(self.run_bat(name="movie9.bat"), 0)
-        self.assertEqual(self.option("movie-batch", "--count"), "9")
+        for name in ("movie9.bat", "movie10.bat"):
+            self.assertEqual(self.run_bat(name=name), 0)
+            self.assertEqual(self.option("movie-batch", "--count"), "10")
 
     def test_bad_counts_run_nothing(self):
-        for bad in ("0", "10", "abc"):
+        for bad in ("0", "11", "100", "abc"):
             self.assertEqual(self.run_bat(bad), 2, bad)
             self.assertEqual(self.calls, [])
 
@@ -137,11 +138,11 @@ class Lineup(unittest.TestCase):
     def setUp(self):
         self.wl = movie.load_watchlist()
 
-    def test_nine_distinct_buckets_one_each(self):
-        names = [b["name"] for b in movie.plan_slots(self.wl["buckets"], 9)]
+    def test_ten_distinct_buckets_one_each(self):
+        names = [b["name"] for b in movie.plan_slots(self.wl["buckets"], 10)]
         self.assertEqual(names, list(movie.BUCKET_NAMES))
         self.assertEqual(len(movie.plan_slots(self.wl["buckets"], 3)), 3)
-        self.assertEqual(len(movie.plan_slots(self.wl["buckets"], 50)), 9)
+        self.assertEqual(len(movie.plan_slots(self.wl["buckets"], 50)), 10)
 
     def test_bucket_filter(self):
         self.assertEqual([b["name"] for b in movie.plan_slots(self.wl["buckets"], 3, ["ending_explained"])], ["ending_explained"])
@@ -560,6 +561,40 @@ class Guards(unittest.TestCase):
             self.assertEqual(out[0], "open")
             self.assertEqual({x[:4] for x in out[-2:]} & {"face"}, set())
             self.assertEqual(movie_frame.calm_ending(["face0", "face1", "face2"]), ["face0", "face1", "face2"])
+
+
+class Experiments(unittest.TestCase):
+    TEXT = "Quiet River was shot on a rotating set. The crew built it in-camera."
+
+    def test_the_source_must_describe_the_experiment_named(self):
+        self.assertEqual(movie.source_gap("cinema_experiments", [movie.Source(1, "W", "t", "https://x.org/a", self.TEXT)]), "")
+        plain = movie.Source(1, "W", "t", "https://x.org/a", "Quiet River was filmed in Wales.")
+        self.assertIn("no on-set experiment", movie.source_gap("cinema_experiments", [plain]))
+        source = movie.Source(1, "Wikipedia", "Quiet River", "https://en.wikipedia.org/wiki/x", self.TEXT, None, "Quiet River")
+        draft = draft_for("cinema_experiments", sources=[source], films=["Quiet River"], script="They spun the room.",
+                          headline="Quiet River", title="Quiet River trick", description="Set.")
+        self.assertEqual(movie.fact_problems("cinema_experiments", draft, {"experiment": "illusion"}, 10), [])
+        for kind in ("reaction", "preparation", "stunt", ""):
+            self.assertTrue(movie.fact_problems("cinema_experiments", draft, {"experiment": kind}, 10), kind)
+
+    def test_its_own_films_are_ranked_by_what_people_read_now(self):
+        bucket = {"evergreen": True, "films": ["Quiet (film)", "Loud (film)"]}
+        views = {"Quiet (film)": [100] * 17, "Loud (film)": [100] * 14 + [900] * 3}
+        with mock.patch.object(movie_trends, "page_views", return_value=views):
+            ranked = movie.evergreen_articles(bucket)
+        self.assertEqual([a for a, _ in ranked], ["Loud (film)", "Quiet (film)"])
+        self.assertGreater(ranked[0][1]["velocity"], 0)
+        self.assertEqual(movie.evergreen_articles({"films": ["Quiet (film)"]}), [])      # other buckets: no catalog
+
+    def test_the_pill_fits_between_the_channel_badge_and_the_edge(self):
+        from PIL import ImageFont
+        font = ImageFont.truetype("seguibl.ttf", 46)
+        text = "ON-SET EXPERIMENTS"
+        width = font.getlength(text) + 3 * len(text) + 2 * 14
+        self.assertGreater(540 - width / 2, 36 + 150)                    # right of the CinemaSpark badge
+        ass = build_news_ass({"hook": "x", "outlet": "Wikipedia", "layout": "movie", "badge": text}, [], 20.0)
+        self.assertIn("\\pos(540,150)", ass)
+        self.assertIn(text, ass)
 
 
 class Cuts(unittest.TestCase):
