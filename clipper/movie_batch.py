@@ -34,7 +34,7 @@ NOT_A_STILL = re.compile(r"\b(poster|wallpaper|logo|title card|thumbnail|fan ?ar
                          r"title treatment)\b", re.I)
 NOT_FOOTAGE = re.compile(r"\b(interview|featurette|behind the scenes|bts|making of|red carpet|premiere|junket|q ?& ?a|"
                          r"tv spot compilation|season \d+|episodes?|s\d+ ?e\d+|full movie|watch free)\b", re.I)
-SPARE = 6                      # extra candidates collected, so the frame check can refuse some
+SPARE = 8                      # extra candidates collected, so the frame check can refuse some (and repeats)
 PLATFORM_WORDS = {"Netflix", "Prime", "Amazon", "Apple", "Hulu", "Disney"}      # they also publish the namesake
 
 
@@ -203,9 +203,12 @@ def collect_stills(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int,
     return out
 
 
-def screen(cfg: Config, draft: Draft, items: list[dict], folder: Path) -> tuple[list[dict], list[str] | None]:
-    """The candidates the frame check lets through, and what it refused (None = it could not be done)."""
-    verdict = movie_vet.vet(cfg, draft.films, draft.year, draft.sources[0].text, [i["file"] for i in items], folder)
+def screen(cfg: Config, draft: Draft, items: list[dict], folder: Path,
+           kept: list | tuple = ()) -> tuple[list[dict], list[str] | None]:
+    """The candidates the frame check lets through, and what it refused (None = it could not be done). A candidate
+    showing the same shot as an earlier one, or as one of the `kept` items, is refused as a repeat."""
+    verdict = movie_vet.vet(cfg, draft.films, draft.year, draft.sources[0].text, [i["file"] for i in items], folder,
+                            [i["file"] for i in kept])
     if verdict is None:
         return items, None
     for n, why in verdict.items():
@@ -276,7 +279,7 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
             mode, n_clips, n_stills = plan_cuts(total, len(clips), 0)
         else:
             stills = collect_stills(cfg, wl, draft, folder, need - len(clips) + SPARE, clips)
-            stills, more = screen(cfg, draft, stills, folder)
+            stills, more = screen(cfg, draft, stills, folder, clips)
             checked, refused = checked and more is not None, refused + (more or [])
             mode, n_clips, n_stills = plan_cuts(total, len(clips), len(stills))
         shown_clips, shown_stills = clips[:n_clips], stills[:n_stills]

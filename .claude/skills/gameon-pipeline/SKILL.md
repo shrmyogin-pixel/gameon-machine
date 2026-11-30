@@ -137,7 +137,8 @@ Movie Shorts only; every gaming rule above is unchanged.
   last 2-3.4 s inside y 1150-1350. No captions for that line or under the pill. Gaming Shorts never get a call-to-action.
 - Captions: no fade and no two lines at once.
 - Frame check (`movie_vet.py`): before rendering, Claude looks at a numbered sheet of every candidate; watermarks, logo
-  or title cards, posters, event photos and other productions are refused. If it cannot run, QA flags the Short.
+  or title cards, posters, event photos, other productions and repeats of a shot already kept (stills are compared with the kept
+  clips) are refused. If it cannot run, QA flags the Short.
   A film that shares its title also needs each video's description to name its year or people.
 - Cuts land on phrase ends where one is near, still 2.5-4 s. `movie-qa` also flags frozen stretches, a wrong file
   format and a face behind the pill; `--frames` saves a contact sheet in `data/movie_work/qa/`.

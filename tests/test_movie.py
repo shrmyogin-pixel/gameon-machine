@@ -442,6 +442,23 @@ class FrameCheck(unittest.TestCase):
         with mock.patch.object(movie_vet, "vet", return_value=None):
             self.assertEqual(movie_batch.screen(cfg, draft, items, Path(".")), (items, None))
 
+    def test_a_still_repeating_a_kept_clip_is_refused(self):
+        cfg, draft = load_config(), draft_for("micro_essay")
+        asked = {}
+
+        def reply(cfg, prompt, folder):
+            asked["prompt"] = prompt
+            return '{"reject": [{"n": 1, "why": "repeat"}, {"n": 4, "why": "repeat", "what": "same as 1"}]}'
+
+        with mock.patch.object(movie_vet, "sheets", return_value=[Path("vet_1.jpg")]), \
+                mock.patch("clipper.editor.call_claude", side_effect=reply):
+            kept = [{"file": Path("a.mp4")}, {"file": Path("b.mp4")}]
+            stills = [{"file": Path("c.jpg")}, {"file": Path("d.jpg")}]
+            out, refused = movie_batch.screen(cfg, draft, stills, Path("."), kept)
+        self.assertEqual((out, refused), ([stills[0]], ["repeat: same as 1"]))      # a kept clip is never dropped
+        self.assertIn("Numbers 1-2 are already accepted", asked["prompt"])
+        self.assertIn("repeat: the same shot", asked["prompt"])
+
     def test_the_sheet_is_numbered_and_shows_whole_frames(self):
         import cv2
         import numpy as np
