@@ -98,7 +98,7 @@ def load_watchlist(path: Path | None = None) -> dict:
 
 def settings(cfg: Config) -> dict:
     return {"voice_ref": "voices/my_voice.wav", "voice_clone_command": [], "voice_clone_timeout": 900,
-            "script_min_words": 105, "script_max_words": 135, **cfg.raw.get("movie", {})}
+            "script_min_words": 105, "script_max_words": 135, "render_on": "local", **cfg.raw.get("movie", {})}
 
 
 def plan_slots(buckets: list[dict], count: int, only: list[str] | None = None) -> list[dict]:

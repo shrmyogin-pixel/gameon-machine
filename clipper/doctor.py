@@ -187,6 +187,10 @@ def check_movie(cfg: Config) -> None:
         record(FAIL, "movie watchlist", str(exc))
     mode, why = movie.voice_plan(cfg, expand_path(str(movie.settings(cfg)["voice_ref"])))
     record(OK if mode == "clone" else WARN, "movie voice", f"cloned from {why}" if mode == "clone" else f"edge-tts: {why}")
+    where = movie.settings(cfg)["render_on"]
+    record(OK if where in ("local", "runpod") else WARN, "movie render",
+           "RunPod NVENC when its worker is running, else this PC" if where == "runpod" else
+           "this PC" if where == "local" else f"unknown render_on {where!r}: rendering on this PC")
 
 
 def run_doctor(cfg: Config, deep: bool = False) -> int:

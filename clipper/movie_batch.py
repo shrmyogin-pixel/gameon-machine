@@ -200,6 +200,9 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
                 "title": draft.title, "images": visuals, "music": track, "lang": "en", "subjects": draft.films,
                 "badge": draft.badge, "voice_file": "voiceover.wav", "exact_cuts": True,
                 "crops": {str(c["file"]): black_bars(c["file"]) for c in shown_clips}}
+        if movie.settings(cfg)["render_on"] == "runpod":
+            from . import runpod_helper
+            info["remote_render"] = runpod_helper.render
         render = render_news_video(cfg, folder, info, words, dur)
         render.update(mode=mode, clips=len(shown_clips), stills=len(shown_stills), source_audio="stripped")
 

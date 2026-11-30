@@ -327,9 +327,18 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
                  "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", f"{total:.3f}",
                  "-metadata", f"title={info['title']}", "-metadata", f"comment=Source: {info['outlet']}"]
         out, tmp = folder / "clip.mp4", folder / "clip.part.mp4"
+        rendered_on, used = "local", encoder
         try:
-            with _slot(cfg):
-                _ffmpeg(cfg, [*args, tmp], timeout=PICTURE_TIMEOUT)
+            with _slot(cfg):                                  # one render at a time, wherever it runs
+                remote = info.get("remote_render")           # movie Shorts with [movie] render_on = "runpod"
+                if remote:
+                    try:
+                        used, rendered_on = remote(cfg, args, encoder, ass, total, tmp), "runpod"
+                    except Exception as exc:
+                        log.warning("[%s] not rendered on the Pod (%s); rendering here", folder.name, str(exc)[:200])
+                        tmp.unlink(missing_ok=True)
+                if rendered_on == "local":
+                    _ffmpeg(cfg, [*args, tmp], timeout=PICTURE_TIMEOUT)
             tmp.replace(out)
             _ffmpeg(cfg, ["-ss", "1.5", "-i", out, "-frames:v", "1", "-q:v", "2", folder / "thumb.jpg"])
         finally:
@@ -341,8 +350,8 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
             f.unlink(missing_ok=True)
     final = music_lib.measure_lufs(cfg, out, 0.0, total)
     log.info("[%s] news render: encoder %s, %.1fs, %d visual(s) in %d cut(s), music %s, final %s LUFS, watermark %s",
-             folder.name, encoder, total, len(visuals), len(segs), music_info["title"] if music_info else "none",
+             folder.name, used, total, len(visuals), len(segs), music_info["title"] if music_info else "none",
              f"{final:.1f}" if final is not None else "?", "on" if wm else "off")
-    return {"layout": "news", "encoder": encoder, "duration_s": round(total, 2), "watermark": bool(wm),
+    return {"layout": "news", "encoder": used, "rendered_on": rendered_on, "duration_s": round(total, 2), "watermark": bool(wm),
             "background": "picture", "visuals": len(visuals), "cuts": len(segs),
             "music": music_info, "final_lufs": round(final, 1) if final is not None else None}

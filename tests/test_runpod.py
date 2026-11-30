@@ -1,5 +1,8 @@
 """The RunPod helper with rclone mocked: nothing is uploaded and no Pod is touched."""
+import json
+import runpy
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -27,6 +30,8 @@ class Helper(unittest.TestCase):
     def fake(self, listing="done\nvoice.wav\n"):
         def run(args, v, timeout=300):
             self.calls.append([str(a) for a in args])
+            if args[0] == "cat" and str(args[1]).endswith("heartbeat.json"):
+                return json.dumps({"at": time.time(), "voice": True, "nvenc": True})
             return listing if args[0] == "lsf" else ""
         return mock.patch.object(rp, "rclone", run)
 
@@ -70,9 +75,78 @@ class Helper(unittest.TestCase):
         self.assertEqual(run.call_args[0][0].action, "voice")
 
 
+class NoPod(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(rp, "get_env_key", SECRETS.get)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_without_a_fresh_heartbeat_nothing_is_uploaded_or_waited_for(self):
+        for answer in ("", json.dumps({"at": time.time() - 999, "voice": True, "nvenc": True})):
+            calls = []
+
+            def run(args, v, timeout=300):
+                calls.append(args[0])
+                return answer
+            with mock.patch.object(rp, "rclone", run), tempfile.TemporaryDirectory() as tmp:
+                for name in ("v.wav", "s.txt"):
+                    (Path(tmp) / name).write_text("x")
+                with self.assertRaisesRegex(rp.RunpodError, "no Pod worker"):
+                    rp.render(None, [], "h264_qsv", Path(tmp) / "a.ass", 40.0, Path(tmp) / "o.mp4")
+                with self.assertRaisesRegex(rp.RunpodError, "no Pod worker"):
+                    rp.clone(Path(tmp) / "v.wav", Path(tmp) / "s.txt", Path(tmp) / "o.wav")
+            self.assertEqual(calls, ["cat", "cat"])
+
+    def test_rendering_stays_local_by_default(self):
+        from clipper import movie
+        from clipper.config import load_config
+        cfg = load_config()
+        self.assertEqual(cfg.raw["movie"]["render_on"], "local")
+        cfg.raw["movie"] = {}
+        self.assertEqual(movie.settings(cfg)["render_on"], "local")
+        self.assertEqual(cfg.render["max_renders"], 1)
+
+    def test_a_pod_failure_renders_on_this_pc(self):
+        source = (PROJECT_ROOT / "clipper" / "news_render.py").read_text(encoding="utf-8")
+        self.assertIn('if rendered_on == "local":', source)
+
+
+class Bundle(unittest.TestCase):
+    def test_same_command_with_relative_paths_and_nvenc(self):
+        from clipper.render import ENCODER_ARGS, FONT_DIRS, _fp
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("clip.mp4", "voice.wav", "captions.ass"):
+                (root / name).write_bytes(b"x")
+            graph = f"[0:v]scale=1,s=1080x1920[v];ass=filename='{_fp(root / 'captions.ass')}':fontsdir='{_fp(Path(FONT_DIRS))}'"
+            args = ["-an", "-i", root / "clip.mp4", "-i", root / "voice.wav", "-filter_complex", graph, "-map", "[v]",
+                    "-c:v", "h264_qsv", *ENCODER_ARGS["h264_qsv"], "-t", "40.000", "-metadata", "title=T"]
+            stage = root / "stage"
+            stage.mkdir()
+            rp.build_bundle(stage, args, "h264_qsv", root / "captions.ass", 40.0)
+            sent = json.loads((stage / "manifest.json").read_text())["args"]
+            self.assertEqual(sent[:5], ["-an", "-i", "in/00.mp4", "-i", "in/01.wav"])
+            self.assertNotIn(str(root).replace("\\", "/"), " ".join(sent))
+            self.assertIn("filename='captions.ass':fontsdir='fonts'", sent[sent.index("-filter_complex") + 1])
+            self.assertEqual(sent[sent.index("-c:v") + 1], "h264_nvenc")
+            self.assertEqual(sent[-4:], ["-t", "40.000", "-metadata", "title=T"])
+            check = runpy.run_path(str(PROJECT_ROOT / "pod" / "voice_worker.py"))["check_manifest"]
+            from clipper.news_render import video_chain
+            clips_only = list(sent)                  # a Short made of clips has no stills filter at all
+            clips_only[sent.index("-filter_complex") + 1] = video_chain(0, 30)
+            check_args = {"args": clips_only}
+            self.assertEqual(check(check_args, stage), clips_only)
+            self.assertEqual(check({"args": sent}, stage), sent)
+            for bad in (["-i", "../../etc/passwd"], ["-t", "61"]):
+                broken = list(sent)
+                i = broken.index(bad[0])
+                broken[i + 1] = bad[1]
+                with self.assertRaises(ValueError):
+                    check({"args": broken}, stage)
+
+
 class Worker(unittest.TestCase):
     def test_long_scripts_are_split_at_sentences(self):
-        import runpy
         chunks = runpy.run_path(str(PROJECT_ROOT / "pod" / "voice_worker.py"))["chunks"]
         text = "This is one sentence of the script. " * 30
         parts = chunks(text)

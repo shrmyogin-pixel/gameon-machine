@@ -138,7 +138,9 @@ Movie Shorts only; every gaming rule above is unchanged.
   no two hooks in a batch open the same way.
 - `voices/my_voice.wav` (not in git) is cloned only when `[movie] voice_clone_command` is set; else edge-tts.
 - Footage and stills never from another entry of the franchise; no stock-agency previews; letterbox bars cropped.
-- RunPod (`pod/README.md`) makes only the voiceover. The helper never creates, starts or stops a Pod.
+- RunPod (`pod/README.md`) can make the voiceover and, with `[movie] render_on = "runpod"` (default `"local"`), run the
+  final render with NVENC. No fresh worker heartbeat = local at once. Preparation, QA and review stay on this PC.
+  The helper never creates, starts or stops a Pod.
 - Mature footage (gore / sexual content) is tagged on the dashboard, not skipped. No promo, deals or affiliate links.
   `autopost = false`.
 

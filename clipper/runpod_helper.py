@@ -1,6 +1,9 @@
-"""RunPod voice cloning for movie mode: `python -m clipper runpod check | push-worker | voice`.
+"""RunPod for movie mode: `python -m clipper runpod check | push-worker | voice`, and optional NVENC rendering.
 
-Only the voiceover is made on RunPod; footage, rendering (1080x1920, h264_qsv, one render) and review stay on this PC.
+Scripts, footage, QA and review always stay on this PC. Two things can be offloaded to a Pod running
+pod/voice_worker.py: the cloned voiceover, and (with [movie] render_on = "runpod") the final FFmpeg render. Both first
+look for the worker's heartbeat on the volume, so with no Pod nothing waits: edge-tts and local h264_qsv are used.
+
 `voice` is meant to be [movie] voice_clone_command: it syncs your voice sample and one script to your network volume
 with rclone, waits for pod/voice_worker.py (running on a GPU Pod YOU start and stop) to answer, downloads the .wav and
 removes the job's files. If anything fails, movie-tts falls back to edge-tts.
@@ -14,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,6 +39,11 @@ STORAGE = NAMES[1:]
 ROOT = "movie-voice"                     # the only folder on the volume this helper touches
 WORKER = PROJECT_ROOT / "pod" / "voice_worker.py"
 POLL_SECONDS = 10
+BEAT_FRESH = 120                         # a heartbeat older than this means no worker
+BEAT_LOST = 180                          # while waiting for a render
+RENDER_WAIT = 900
+FONTS = ("impact.ttf", "seguibl.ttf", "arial.ttf", "arialbd.ttf")      # the fonts the movie captions name
+QUICK = ["--retries", "1", "--low-level-retries", "1", "--contimeout", "10s", "--timeout", "20s"]
 WAIT_SECONDS = 840                       # below [movie] voice_clone_timeout
 
 
@@ -91,6 +100,15 @@ def remote(v: dict, *parts: str) -> str:
     return "/".join([f"runpod:{v['RUNPOD_VOLUME_ID']}", ROOT, *parts])
 
 
+def worker_status(v: dict) -> dict | None:
+    """The worker's heartbeat when it is fresh, else None (no Pod, no worker, or storage unreachable). Quick."""
+    try:
+        beat = json.loads(rclone(["cat", remote(v, "heartbeat.json"), *QUICK], v, timeout=45))
+        return beat if abs(time.time() - float(beat["at"])) < BEAT_FRESH else None
+    except (RunpodError, ValueError, KeyError, TypeError):
+        return None
+
+
 def api_volumes(key: str, timeout: float = 20) -> list[dict]:
     """Read-only: the account's network volumes."""
     req = urllib.request.Request(f"{API}/network-volumes", headers={"Authorization": f"Bearer {key}",
@@ -125,13 +143,17 @@ def check() -> int:
     except RunpodError as exc:
         ok = False
         print(f"Volume storage (rclone): NOT VERIFIED: {exc}")
+    if ok:
+        beat = worker_status(values())
+        print("Pod worker: " + (f"running (NVENC {'yes' if beat.get('nvenc') else 'no'}, voice cloning "
+                                f"{'yes' if beat.get('voice') else 'no'})" if beat else "not running (movie mode works locally)"))
     return 0 if ok else 1
 
 
 def push_worker() -> int:
     v = values()
     rclone(["copyto", WORKER, remote(v, WORKER.name)], v)
-    print(f"Copied {WORKER.name} to the volume. On the Pod: python /workspace/{ROOT}/{WORKER.name}")
+    print(f"Copied {WORKER.name} to the volume. On the Pod: python3 /workspace/{ROOT}/{WORKER.name}")
     return 0
 
 
@@ -141,6 +163,8 @@ def clone(ref: Path, text_file: Path, out: Path, wait: float = WAIT_SECONDS, pol
     for f in (ref, text_file):
         if not f.is_file():
             raise RunpodError(f"{f.name} not found")
+    if not (worker_status(v) or {}).get("voice"):          # nothing is uploaded and nothing waits
+        raise RunpodError("no Pod worker with voice cloning is running")
     job = uuid.uuid4().hex[:16]
     jobs, results = remote(v, "jobs", job), remote(v, "results", job)
     with tempfile.TemporaryDirectory() as tmp:
@@ -171,6 +195,93 @@ def clone(ref: Path, text_file: Path, out: Path, wait: float = WAIT_SECONDS, pol
                     rclone(["deletefile", path], v, timeout=60)
                 except RunpodError:
                     pass                                   # it was never there
+
+
+# ------------------------------------------------------------------ rendering on the Pod
+def build_bundle(stage: Path, args: list, encoder: str, ass: Path, total: float) -> None:
+    """Copy every input of the local ffmpeg command into `stage` and write manifest.json with the same command for the
+    Pod: relative paths, the Pod's NVENC settings, nothing else changed."""
+    from .render import ENCODER_ARGS, FONT_DIRS, _fp
+    (stage / "in").mkdir(parents=True)
+    (stage / "fonts").mkdir()
+    shutil.copyfile(ass, stage / "captions.ass")
+    for name in FONTS:
+        source = Path(FONT_DIRS) / name
+        if source.is_file():
+            shutil.copyfile(source, stage / "fonts" / name)
+    out: list[str] = []
+    copied: dict[str, str] = {}
+    for i, arg in enumerate(args):
+        if i and str(args[i - 1]) == "-i":
+            source = Path(arg)
+            if str(source) not in copied:
+                copied[str(source)] = f"in/{len(copied):02d}{source.suffix.lower()}"
+                shutil.copyfile(source, stage / copied[str(source)])
+            out.append(copied[str(source)])
+        else:
+            out.append(str(arg))
+    graph = out.index("-filter_complex") + 1
+    for local, there in ((_fp(ass), "captions.ass"), (_fp(Path(FONT_DIRS)), "fonts")):
+        if local not in out[graph]:
+            raise RunpodError("the filter graph does not look as expected")
+        out[graph] = out[graph].replace(local, there)
+    start = out.index("-c:v") + 1
+    out[start:start + 1 + len(ENCODER_ARGS[encoder])] = ["h264_nvenc", *ENCODER_ARGS["h264_nvenc"]]
+    (stage / "manifest.json").write_text(json.dumps({"version": 1, "args": out, "seconds": total}), encoding="utf-8")
+
+
+def check_output(cfg, clip: Path, total: float) -> None:
+    """The downloaded MP4 must be what was asked for before it replaces a local render."""
+    from .render import _ffmpeg_out
+    _, info = _ffmpeg_out(cfg, ["-i", clip], timeout=60)
+    length = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info)
+    seconds = int(length[1]) * 3600 + int(length[2]) * 60 + float(length[3]) if length else 0.0
+    if not (re.search(r"Video: h264\b.*\b1080x1920\b", info) and re.search(r"Audio:", info)):
+        raise RunpodError("the Pod's file is not a 1080x1920 H.264 video with sound")
+    if not (abs(seconds - total) < 1.0 and seconds < 58.0):
+        raise RunpodError(f"the Pod's file is {seconds:.1f}s, expected {total:.1f}s")
+
+
+def render(cfg, args: list, encoder: str, ass: Path, total: float, out: Path,
+           wait: float = RENDER_WAIT, poll: float = POLL_SECONDS) -> str:
+    """Run the prepared render on the Pod and download it to `out` -> the encoder used. Raises RunpodError at once
+    when no worker with NVENC is running, so the caller renders locally."""
+    v = values()
+    if not (worker_status(v) or {}).get("nvenc"):
+        raise RunpodError("no Pod worker with NVENC is running")
+    job = uuid.uuid4().hex[:16]
+    there, results = remote(v, "render", job), remote(v, "render_results", job)
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp) / "bundle"
+        stage.mkdir()
+        build_bundle(stage, args, encoder, ass, total)
+        ready = Path(tmp) / "ready"
+        ready.write_text("1", encoding="ascii")
+        try:
+            rclone(["sync", stage, there], v, timeout=900)          # this job's own folder only
+            rclone(["copyto", ready, f"{there}/ready"], v)
+            deadline = time.monotonic() + wait
+            alive = time.monotonic()
+            while True:
+                names = rclone(["lsf", results], v, timeout=90).split()
+                if "error.txt" in names:
+                    raise RunpodError("the Pod render failed: " + rclone(["cat", f"{results}/error.txt"], v)[-300:])
+                if "done" in names:
+                    break
+                if worker_status(v):
+                    alive = time.monotonic()
+                if time.monotonic() - alive > BEAT_LOST or time.monotonic() >= deadline:
+                    raise RunpodError("the Pod stopped answering during the render")
+                time.sleep(poll)
+            rclone(["copyto", f"{results}/clip.mp4", out], v, timeout=900)
+            check_output(cfg, out, total)
+        finally:
+            for path in (there, results):
+                try:
+                    rclone(["delete", path], v, timeout=180)
+                except RunpodError:
+                    pass
+    return "h264_nvenc"
 
 
 def run(args) -> int:

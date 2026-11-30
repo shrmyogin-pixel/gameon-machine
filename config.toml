@@ -91,6 +91,9 @@ voice_ref = "voices/my_voice.wav"    # your voice sample (kept out of git)
 # RunPod GPU cloning: see pod/README.md for the line to put here.
 voice_clone_command = []
 voice_clone_timeout = 900
+# Where the final movie render runs: "local" (this PC, h264_qsv) or "runpod" (NVENC on your Pod while
+# pod/voice_worker.py is running there, otherwise this PC at once). One render at a time either way.
+render_on = "local"
 script_min_words = 105               # about 40-52 seconds spoken; a movie Short is always under 58 seconds
 script_max_words = 135
 
