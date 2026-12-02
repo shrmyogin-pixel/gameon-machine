@@ -143,6 +143,49 @@ def face_first(paths: list) -> list:
     return list(paths)
 
 
+FIT_MARGIN = 0.03          # a face this close (fraction of the width) to the crop's edge counts as cut
+FACE_SHARE = 0.5           # faces must be found in at least this share of the frames to trust a full-bleed crop
+WIDE_CENTRE_Y = 0.36       # "wide" layout: where the whole picture's centre sits (about y=690): a 16:9 band ends
+                           # near y=1000, clear of the captions (y=1290, or y=1040 while the Follow pill shows)
+
+
+def faces_in(frames: list, neighbours: int = 6) -> list[list[tuple[float, float]]]:
+    """Per frame, every clear face as (left, right) fractions of the picture width."""
+    import cv2
+    finder, out = _cascade(), []
+    for f in frames:
+        scale = 640 / f.shape[1]
+        g = cv2.cvtColor(cv2.resize(f, (640, max(round(f.shape[0] * scale), 2))), cv2.COLOR_BGR2GRAY)
+        h, w = g.shape
+        hits = finder.detectMultiScale(g, scaleFactor=1.1, minNeighbors=neighbours, minSize=(h // 9, h // 9))
+        out.append([(x / w, (x + fw) / w) for x, y, fw, fh in hits])
+    return out
+
+
+def crop_share(width: int, height: int) -> float:
+    """How much of the picture's width a full-bleed 9:16 crop keeps (1.0 = all of it)."""
+    return min(1.0, height * 9 / 16 / ZOOM / max(width, 1))
+
+
+def full_bleed_fits(frames: list, fx: float) -> bool:
+    """A full-bleed crop is used only when it surely shows the people whole: faces are found in most frames and every
+    one of them sits inside the crop. Masks, helmets, profiles, crowds, wide action and two-shots fail this, and are
+    shown whole instead (layout "wide") - never half a character."""
+    if not frames:
+        return False
+    h, w = frames[0].shape[:2]
+    share = crop_share(w, h)
+    if share >= 0.9:                                  # already about 9:16 (the zoom margin aside)
+        return True
+    per_frame = faces_in(frames)
+    if sum(1 for faces in per_frame if faces) < max(1, FACE_SHARE * len(frames)):
+        return False
+    drift = DRIFT / 2 / max(w, 1)                     # the crop pans this far either way over a cut
+    left = max(0.0, min(fx - share / 2, 1 - share))
+    lo, hi = left + drift + FIT_MARGIN, left + share - drift - FIT_MARGIN
+    return all(lo <= a and b <= hi for faces in per_frame for a, b in faces)
+
+
 def focus(frames: list) -> tuple[float, float]:
     """(x, y) of the subject as fractions of the picture: the largest faces, else where the detail and movement are."""
     import cv2
@@ -194,15 +237,46 @@ def clip_filter(path: Path) -> str:
         x, y, w, h = box
         frames = [f[y:y + h, x:x + w] for f in frames]
     fx, fy = focus(frames)
-    direction = 1 if sum(map(ord, path.name)) % 2 else -1
     trim = f"crop={box[2]}:{box[3]}:{box[0]}:{box[1]}," if box else ""
+    if not full_bleed_fits(frames, fx):
+        log.info("movie frame: %s shown whole (no sure full-bleed crop)", path.name)
+        return trim + wide_filter(path)
+    direction = 1 if sum(map(ord, path.name)) % 2 else -1
     return (f"{trim}crop=w='min(iw,ih*9/16)/{ZOOM}':h='ow*16/9'"
             f":x='clip({fx:.4f}*iw-ow/2+({direction})*(t/4-0.5)*{DRIFT},0,iw-ow)'"
             f":y='clip({fy:.4f}*ih-{TARGET_Y}*oh,0,ih-oh)',scale=1080:1920:flags=lanczos,setsar=1")
 
 
+def wide_filter(path: Path) -> str:
+    """The whole picture, full width, over a darkened blur of itself: nothing of anyone is cut off. The labels are
+    unique per clip because every clip's chain shares one filter graph."""
+    tag = "w" + "".join(c for c in path.stem if c.isalnum())[-12:] + str(sum(map(ord, str(path))) % 9973)
+    return (f"split[{tag}a][{tag}b];"
+            f"[{tag}a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,"
+            f"eq=brightness=-0.10,scale=1080:1920[{tag}g];"
+            f"[{tag}b]scale=1080:-2:flags=lanczos[{tag}f];"
+            f"[{tag}g][{tag}f]overlay=0:'min(max({WIDE_CENTRE_Y}*H-h/2,0),H-h)',setsar=1")
+
+
+def wide_still(img):
+    """A 1620x2880 canvas with the whole picture across its width over a darkened blur of it (see wide_filter)."""
+    import cv2
+    h, w = img.shape[:2]
+    scale = max(1620 / w, 2880 / h)
+    bg = cv2.resize(img, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
+    bh, bw = bg.shape[:2]
+    bg = bg[(bh - 2880) // 2:(bh - 2880) // 2 + 2880, (bw - 1620) // 2:(bw - 1620) // 2 + 1620]
+    bg = cv2.convertScaleAbs(cv2.GaussianBlur(bg, (0, 0), 28), alpha=0.82)
+    fh = min(round(h * 1620 / w), 2880)
+    fg = cv2.resize(img, (1620, fh), interpolation=cv2.INTER_LANCZOS4)
+    top = min(max(round(WIDE_CENTRE_Y * 2880 - fh / 2), 0), 2880 - fh)
+    bg[top:top + fh, :] = fg
+    return bg
+
+
 def prep_still(src: Path, dst: Path) -> Path:
-    """A picture cut to 1620x2880 (1.5x the frame, for a sharp zoom) around its subject, bars removed."""
+    """A picture made 1620x2880 (1.5x the frame, for a sharp zoom), bars removed: cut around its subject when the
+    people surely fit (full_bleed_fits), otherwise shown whole over a blur of itself."""
     import cv2
     img = cv2.imread(str(src))
     if img is None or min(img.shape[:2]) < 100:
@@ -213,6 +287,9 @@ def prep_still(src: Path, dst: Path) -> Path:
         x, y, w, h = box
         img = img[y:y + h, x:x + w]
     fx, fy = focus([img])
+    if not full_bleed_fits([img], fx):
+        cv2.imwrite(str(dst), wide_still(img), [cv2.IMWRITE_JPEG_QUALITY, 95])
+        return dst
     h, w = img.shape[:2]
     scale = max(1620 / w, 2880 / h) * ZOOM
     img = cv2.resize(img, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_LANCZOS4)

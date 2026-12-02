@@ -18,7 +18,7 @@ import time
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 
-from . import newsimage, watchlist
+from . import movie_media, newsimage, watchlist
 from .config import Config
 
 log = logging.getLogger("clipper")
@@ -176,11 +176,13 @@ def score_parts(film: dict, now: datetime) -> dict:
     ages = [(now - datetime.fromisoformat(m["published"])).total_seconds() / 3600 for m in film.get("news", [])
             if m.get("published")]
     r = 2.5 * max(0.0, 1.0 - min(ages) / 96) if ages else 0.0
-    if film.get("netflix") or film.get("box_office"):
+    if film.get("netflix") or film.get("box_office") or film.get("tmdb_rank") or film.get("tmdb_upcoming"):
         r = max(r, 1.5)                                       # on a current chart is current
     daily = sum(views[-3:]) / 3 if views else 0.0
     buzz = (1.2 * min(math.log10(daily + 1) / 5, 1.0) + 0.6 * min(len(film.get("news", [])) / 5, 1.0)
             + (0.7 * (11 - film["netflix"]) / 10 if film.get("netflix") else 0.0) + (0.7 if film.get("box_office") else 0.0)
+            + (0.7 * (21 - film["tmdb_rank"]) / 20 if film.get("tmdb_rank") else 0.0)
+            + (0.5 if film.get("tmdb_upcoming") else 0.0)
             + 0.7 * min(math.log10(film.get("trailer_views", 0) + 1) / 7, 1.0))
     return {"velocity": round(v, 2), "recency": round(r, 2), "buzz": round(min(buzz, 2.5), 2),
             "views_per_day": round(daily), "view_ratio": round(speed, 2)}
@@ -206,6 +208,10 @@ def describe(film: dict) -> str:
         bits.append(f"Netflix Top 10 films rank {film['netflix']}")
     if film.get("box_office"):
         bits.append("recent US box-office number one")
+    if film.get("tmdb_rank"):
+        bits.append(f"TMDB trending rank {film['tmdb_rank']} this week")
+    if film.get("tmdb_upcoming"):
+        bits.append(f"TMDB upcoming: releases {film['tmdb_upcoming']}")
     if film.get("trailer_views"):
         bits.append(f"trailer upload with {film['trailer_views']:,} views this week")
     if film.get("news"):
@@ -218,19 +224,92 @@ MIN_VIEWS, MIN_TRAILER_VIEWS = 3000, 1_000_000
 
 def recognisable(film: dict) -> bool:
     """Something a general audience has heard of: on a chart, a big trailer, or real search interest."""
-    return bool(film.get("netflix") or film.get("box_office") or film.get("trailer_views", 0) >= MIN_TRAILER_VIEWS
+    return bool(film.get("netflix") or film.get("box_office") or film.get("tmdb_rank") or film.get("tmdb_upcoming")
+                or film.get("trailer_views", 0) >= MIN_TRAILER_VIEWS
                 or film.get("parts", {}).get("views_per_day", 0) >= MIN_VIEWS)
+
+
+# ------------------------------------------------------------------ feeds
+FEED_CACHE_MINUTES = 30
+# Reddit refuses the default client name; its public RSS answers a descriptive one. Never signed in to.
+REDDIT_AGENT = "python:cinemaspark-trends:v1.0 (local research script)"
+REDDIT_NOISE = re.compile(r"submitted by\s+/?u/\S+|/?u/[A-Za-z0-9_-]{3,}|\[link\]|\[comments\]", re.I)
+_feed_cache: dict[str, tuple[float, object]] = {}
+
+
+def is_reddit(url: str) -> bool:
+    return (urllib.parse.urlsplit(url).hostname or "").endswith("reddit.com")
+
+
+def parse_url(url: str):
+    """One feed, read at most every FEED_CACHE_MINUTES in this process (every bucket asks for the same feeds)."""
+    import feedparser
+    from .news import USER_AGENT
+    hit = _feed_cache.get(url)
+    if hit and time.time() - hit[0] < FEED_CACHE_MINUTES * 60:
+        return hit[1]
+    parsed = feedparser.parse(url, agent=REDDIT_AGENT if is_reddit(url) else USER_AGENT)
+    _feed_cache[url] = (time.time(), parsed)
+    return parsed
+
+
+def scrub(text: str) -> str:
+    """A Reddit post's text without user names or link furniture: people's handles are never repeated."""
+    return " ".join(REDDIT_NOISE.sub(" ", text or "").split())
+
+
+NAMED = re.compile(r"\b(?:[A-Z][a-zA-Z]+|[A-Z]{2,}|\d{3})\b")
+# headline words that say nothing about which story it is (most headlines are in title case)
+STOP_NAMES = set("""the and for with from into over this that these those what when where which while why how who
+whose will would could should have has had been being their there here then than just more most best worst every
+first last next final new old official exclusive review reviews trailer teaser movie movies film films show shows
+series season episode star stars says said reveals revealed reveal explains explained gets get got makes make made
+takes take takes look looks looking like after before about again still even only also back down out off sets set
+year years day days week weeks time times one two three four five big huge real really now all its his her they
+you your our not but can just why streaming release released director actor actress box office opening weekend
+update updates watch fans fan returns return""".split())
+COMMON_SHARE = 0.12            # a word in more of the day's headlines than this is not a story's name
+_df_cache: dict[int, tuple[int, dict]] = {}
+
+
+def names_in(title: str) -> set[str]:
+    """The capitalised words of a headline ("Villeneuve", "Bond", "Doomsday"), lower-cased, generic ones left out."""
+    return {w.lower() for w in NAMED.findall(title or "") if len(w) > 2 and w.lower() not in STOP_NAMES}
+
+
+def _doc_freq(rows: list[dict]) -> dict:
+    key = id(rows)
+    hit = _df_cache.get(key)
+    if hit and hit[0] == len(rows):
+        return hit[1]
+    df: dict[str, int] = {}
+    for r in rows:
+        for w in names_in(r.get("title", "")):
+            df[w] = df.get(w, 0) + 1
+    _df_cache[key] = (len(rows), df)
+    return df
+
+
+def coverage(title: str, rows: list[dict], outlet: str = "") -> int:
+    """How many OTHER outlets ran a headline sharing a distinctive name with this one: the talk of the town is covered
+    widely. Words in more than COMMON_SHARE of the headlines do not count (they are not one story's)."""
+    df = _doc_freq(rows)
+    limit = max(3, COMMON_SHARE * len(rows))
+    mine = {w for w in names_in(title) if df.get(w, 0) <= limit}
+    if not mine:
+        return 0
+    return len({r["outlet"] for r in rows if r.get("outlet") != outlet and mine & names_in(r.get("title", ""))})
 
 
 # ------------------------------------------------------------------ the radar
 def feed_rows(wl: dict, hours: float, now: datetime) -> list[dict]:
-    import feedparser
-    from .news import HARD_SKIP, USER_AGENT, parse_feed
+    from .news import HARD_SKIP, parse_feed
     rows, seen = [], set()
     for name, url in wl["feeds"].items():
         try:
-            parsed = feedparser.parse(url, agent=USER_AGENT)
+            parsed = parse_url(url)
             for s in parse_feed(name, parsed, now - timedelta(hours=hours)):
+                s.summary = scrub(s.summary) if is_reddit(url) else s.summary
                 text = f"{s.title} {s.summary}"
                 if s.link not in seen and not HARD_SKIP.search(f"{text} {s.link}") and not watchlist.PROMOTIONAL.search(text):
                     seen.add(s.link)
@@ -257,8 +336,11 @@ def build(cfg: Config, wl: dict, now: datetime | None = None) -> dict:
     office = _safe("box-office", lambda: box_office_films(now.year), [])
     viewed = _safe("Wikipedia top views", lambda: top_viewed(now.date() - timedelta(days=2)), [])
     trailers = _safe("trailer", trailer_views, {})
+    tmdb = _safe("TMDB trending", lambda: dict(
+        (title, rank) for rank, (title, _year) in enumerate(movie_media.trending_films(), 1)), {})
+    upcoming = _safe("TMDB upcoming", movie_media.upcoming_films, {})
     quoted = [q.strip(" ,.") for r in rows for q in QUOTED.findall(r["title"])]
-    titles = [t for t in dict.fromkeys([*netflix, *office, *viewed, *trailers, *quoted]) if not NOT_FILMS.search(t)]
+    titles = [t for t in dict.fromkeys([*netflix, *office, *viewed, *trailers, *tmdb, *upcoming, *quoted]) if not NOT_FILMS.search(t)]
     articles = _safe("Wikipedia article", lambda: resolve_articles(titles[:80], now.year), {})
     views = _safe("page view", lambda: page_views(list(dict.fromkeys(a["article"] for a in articles.values()))), {})
     films: dict[str, dict] = {}
@@ -275,13 +357,18 @@ def build(cfg: Config, wl: dict, now: datetime | None = None) -> dict:
             film["netflix"] = min(netflix[title], film.get("netflix", 99))
         if title in office:
             film["box_office"] = True
+        if title in tmdb:
+            film["tmdb_rank"] = min(tmdb[title], film.get("tmdb_rank", 99))
+        if title in upcoming:
+            film["tmdb_upcoming"] = upcoming[title]                 # its release date
         if title in trailers:
             film["trailer_views"] = max(trailers[title], film.get("trailer_views", 0))
     for film in films.values():
         film["news"] = [r for r in rows if mentions(film["title"], r["title"])]
         text = " ".join(f"{r['title']} {r['summary']}" for r in film["news"])
         film["eggs"] = bool(EGGS.search(text))
-        film["upcoming"] = bool(UPCOMING.search(text)) or bool(film["year"] and int(film["year"]) > now.year)
+        film["upcoming"] = (bool(UPCOMING.search(text)) or bool(film["year"] and int(film["year"]) > now.year)
+                            or bool(film.get("tmdb_upcoming")))
         film["parts"] = score_parts(film, now)
     ranked = sorted((f for f in films.values() if recognisable(f)), key=trend_score, reverse=True)
     return {"films": ranked[:60], "rows": rows, "built": now.isoformat()}

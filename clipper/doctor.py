@@ -126,6 +126,10 @@ def check_files_and_data(cfg: Config) -> None:
     if ENV_FILE.is_file():
         status = env_key_status("GROQ_API_KEY")
         record(OK if status == "set" else WARN, "GROQ_API_KEY in .env", status)
+        tmdb = env_key_status("TMDB_API_KEY")
+        if tmdb != "set" and env_key_status("TMDB_READ_ACCESS_TOKEN") == "set":
+            tmdb = "set"
+        record(OK if tmdb == "set" else WARN, "TMDB_API_KEY in .env (film verification, trending, stills)", tmdb)
     else:
         record(FAIL, ".env", "file missing")
     for f in ("voice.md", "CLAUDE.md"):

@@ -1,5 +1,5 @@
 @echo off
-rem Movie Shorts. movie.bat = 3 (safe test), movie.bat 10 / all / full, movie.bat N, --bucket NAME, --dry-run
+rem Movie Shorts. movie.bat = 3 (safe test), movie.bat all / full (one per bucket, 19), movie.bat N (1-30), --bucket NAME, --dry-run
 rem All voiceovers are made first, then rendered one at a time. Nothing is uploaded.
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
@@ -23,8 +23,8 @@ set "FIRST=%~1"
 if not defined FIRST goto :parse_args
 if "%FIRST:~0,2%"=="--" goto :parse_args
 set "COUNT=%FIRST%"
-if /I "%FIRST%"=="all" set "COUNT=10"
-if /I "%FIRST%"=="full" set "COUNT=10"
+if /I "%FIRST%"=="all" set "COUNT=19"
+if /I "%FIRST%"=="full" set "COUNT=19"
 shift
 
 :parse_args
@@ -35,15 +35,15 @@ shift
 goto :parse_args
 :args_done
 
-echo %COUNT%| findstr /R /X "[1-9] 10" >nul
+echo %COUNT%| findstr /R /X "[1-9] [12][0-9] 30" >nul
 if errorlevel 1 (
-    echo [ERROR] The count must be 1-10, all or full.
+    echo [ERROR] The count must be 1-30, all or full.
     exit /b 2
 )
 
 echo ========================================================
 echo GAMEON-MACHINE // MOVIE SHORTS
-echo Batch count : %COUNT% ^(one per bucket, one render at a time^)
+echo Batch count : %COUNT% ^(buckets cycled, failed ones refilled, one render at a time^)
 echo Video       : 1080x1920, h264_qsv, under %MAX_SECONDS%s, source audio stripped
 echo Autopost    : false ^(review at http://127.0.0.1:8765^)
 echo ========================================================

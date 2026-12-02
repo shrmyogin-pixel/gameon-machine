@@ -10,12 +10,12 @@ import json
 import logging
 import math
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import re
 
-from . import db, hookbank, movie, movie_cta, movie_frame, movie_vet, qa
+from . import db, hookbank, movie, movie_cta, movie_frame, movie_media, movie_vet, qa
 from .config import PROJECT_ROOT, Config, expand_path
 from .movie import MAX_SECONDS, Draft, MovieError, NoFootage
 
@@ -133,14 +133,26 @@ def either(*tests):
     return lambda text: any(test(text) for test in tests)
 
 
+def shown_before(cfg: Config, wl: dict, read) -> list:
+    """Fingerprints (read = db.recent_used_clips / _pictures) of what Shorts showed in the last scene_repeat_days."""
+    days = float(wl["settings"].get("scene_repeat_days", 0))
+    if days <= 0:
+        return []
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        return read(cfg.database, since)
+    except Exception:
+        log.exception("movie: could not read what was shown before (ignored)")
+        return []
+
+
 def collect_clips(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int) -> list[dict]:
     """Muted clips of the Short's film(s) from official studio channels (own recordings first)."""
     from . import videosearch
-    from .news import _recently_used_clips
     if not cfg.news.get("video", True):
         return []
     out: list[dict] = []
-    seen = _recently_used_clips(cfg)
+    seen = shown_before(cfg, wl, db.recent_used_clips)
     each = math.ceil(need / len(draft.films))
     for i, film in enumerate(draft.films):
         sub = folder / f"film{i}"
@@ -151,7 +163,9 @@ def collect_clips(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int) 
                                           youtube=bool(cfg.news.get("youtube", True)), seen=seen,
                                           official=wl["settings"]["official_channels"],
                                           unwanted=either(unwanted_for(wl, draft, film), NOT_FOOTAGE.search),
-                                          confirm=confirm_video(draft, film))
+                                          confirm=confirm_video(draft, film), year=str(draft.year or ""),
+                                          open_accounts=bool(wl["settings"].get("dailymotion_any_account")),
+                                          accounts=wl["settings"].get("dailymotion_accounts"))
         except Exception:
             log.exception("movie: video hunt for %s failed (using stills)", film)
             got = []
@@ -164,7 +178,7 @@ def collect_clips(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int) 
                 continue
             dest = folder / f"news_video_{len(out) + 1}.mp4"
             Path(clip["file"]).replace(dest)
-            out.append({**clip, "file": dest})
+            out.append({**clip, "file": dest, "film": i})
         shutil.rmtree(sub, ignore_errors=True)
         if len(out) >= need:
             break
@@ -175,31 +189,37 @@ def collect_stills(cfg: Config, wl: dict, draft: Draft, folder: Path, need: int,
     """Distinct stills: the article's own pictures, searched film stills, then frames of the fetched clips."""
     from . import imagesearch
     from .news import Story, clip_frames
-    from .newsimage import fetch_news_images, set_wikimedia_contact
+    from .newsimage import fetch_news_images, is_duplicate, set_wikimedia_contact
     set_wikimedia_contact(str(cfg.news.get("wikimedia_contact", "")))
     timeout = float(cfg.news["image_timeout"])
     out: list[dict] = []
     main = draft.sources[0]
     colour = int(draft.year or 0) >= 1980                     # e.g. real 1940 photographs turn up for a war film
     usable = lambda path: good_still(path, colour)
-    if not main.film and len(draft.films) == 1:
+    web = bool(wl["settings"].get("web_image_search"))         # False: only sources whose owner and licence are known
+    if web and not main.film and len(draft.films) == 1:
         try:
             story = Story(1, main.outlet, main.title, "", main.link, main.published or datetime.now())
             out = [{**f, "kind": "article"} for f in fetch_news_images(story, folder, timeout, 8) if usable(f["file"])]
         except Exception:
             log.exception("movie: article pictures failed (ignored)")
+    seen = shown_before(cfg, wl, db.recent_used_pictures)
+    if seen:
+        out = [f for f in out if not any(is_duplicate(h, s)
+                                         for h in imagesearch.hashes_of([f["file"]]) for s in seen)]
     for i, film in enumerate(draft.films):
         want = math.ceil((need - len(out)) / (len(draft.films) - i))
         if want <= 0:
             break
-        known = imagesearch.hashes_of([v["file"] for v in out])
+        known = imagesearch.hashes_of([v["file"] for v in out]) + seen
         year = namesake_year(draft, film)                      # searched and cached apart from the older namesake
         extra = imagesearch.fetch_topic_images(
-            film, folder, cfg.data_dir / "image_cache" / f"movies{year}", want, known, 100 + len(out), timeout,
+            film, folder, cfg.data_dir / "image_cache" / f"movies{'' if web else '_free'}{year}", want, known,
+            100 + len(out), timeout,
             suffixes=tuple(f"{year} {s}" for s in STILL_SUFFIXES) if year else STILL_SUFFIXES, max_downloads=need * 3,
             unwanted=either(unwanted_for(wl, draft, film), NOT_A_STILL.search, not_this_one(draft, film)),
-            accept=usable)
-        out += [{**f, "kind": "topic"} for f in extra]
+            accept=usable, extra=movie_media.image_hits(film, str(draft.year or "")), web=web)
+        out += [{**f, "kind": "topic", "film": i} for f in extra]
     if len(out) < need:
         out += [f for f in clip_frames(clips, folder, [v["file"] for v in out], need - len(out)) if usable(f["file"])]
     return out
@@ -250,8 +270,221 @@ def new_folder(cfg: Config, bucket: str) -> Path:
     return folder
 
 
+def mention_times(words: list, names: list[str]) -> list[float | None]:
+    """When each name is first said (seconds), searching on from the previous one; None when it never is."""
+    out, start = [], 0
+    for name in names:
+        parts = set(movie.name_parts(name))
+        hit = next((i for i in range(start, len(words))
+                    if re.sub(r"[^a-z]", "", str(words[i][2]).lower().split("'")[0]) in parts), None)
+        out.append(float(words[hit][0]) if hit is not None else None)
+        start = hit + 1 if hit is not None else start
+    return out
+
+
+PORTRAIT_MIN = 600             # shortest side of a usable actor portrait
+PHOTO_LEAD = 1.0               # an actor's photo starts at most this long before their name is said
+PHOTO_LATE = 2.5               # ...or, named late in the previous cut, at most this long after it
+PORTRAITS_EACH = 4            # different photos looked for per actor: a later mention shows another one
+ACTOR_WORDS = re.compile(r"\b(actor|actress|performer|comedian|filmmaker)\b", re.I)
+PHOTO_FILE = re.compile(r"\.(jpe?g|png)$", re.I)
+
+
+COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+WIKIDATA_API = "https://www.wikidata.org/w/api.php"
+PHOTO_PAUSE = 1.5              # seconds between Wikimedia requests: their robot policy, and no 429 bursts
+
+
+def _api(cfg: Config, base: str, query: dict) -> dict:
+    """One Wikimedia API call, paced. A 429 raises (WikimediaBusy / HTTPError): the caller gives up, never retries."""
+    import time
+    import urllib.parse
+    from .newsimage import download_retry
+    time.sleep(PHOTO_PAUSE)
+    raw, _ = download_retry(f"{base}?{urllib.parse.urlencode({'format': 'json', **query})}", 3_000_000,
+                            float(cfg.news["image_timeout"]), tries=1)
+    return json.loads(raw.decode("utf-8", "replace"))
+
+
+def portrait_candidates(cfg: Config, actors: list[str]) -> dict[int, list[tuple[str, str]]]:
+    """{actor index: [(file name, picture url)]}: the Wikipedia article's lead photo, then the files of the actor's OWN
+    Commons category (Wikidata P373), so a namesake ("Tom Holland" the director) is never shown. Only when the article
+    describes an actor. Commons hosts only freely licensed files. Fewer candidates on any error, never an error."""
+    out: dict[int, list[tuple[str, str]]] = {i: [] for i in range(len(actors))}
+    try:
+        data = _api(cfg, movie.WIKI_API, {"action": "query", "prop": "pageimages|description|pageprops",
+                                          "piprop": "thumbnail|name", "pithumbsize": 1920, "ppprop": "wikibase_item",
+                                          "redirects": 1, "titles": "|".join(actors)}).get("query") or {}
+    except Exception as exc:
+        log.info("movie: no actor photos (Wikipedia: %s)", type(exc).__name__)
+        return out
+    moved = {m["from"]: m["to"] for key in ("normalized", "redirects") for m in data.get(key, [])}
+    pages = {pg.get("title"): pg for pg in (data.get("pages") or {}).values()}
+    found = {}
+    for i, actor in enumerate(actors):
+        page = pages.get(moved.get(moved.get(actor, actor), moved.get(actor, actor))) or {}
+        if ACTOR_WORDS.search(page.get("description") or ""):        # not sure it is this actor: no photos at all
+            found[i] = page
+            lead = (page.get("thumbnail") or {}).get("source", "")
+            if lead and "/wikipedia/commons/" in lead:
+                out[i].append((page.get("pageimage", ""), lead))
+    ids = {i: (pg.get("pageprops") or {}).get("wikibase_item") for i, pg in found.items()}
+    ids = {i: q for i, q in ids.items() if q}
+    if not ids:
+        return out
+    try:
+        entities = _api(cfg, WIKIDATA_API, {"action": "wbgetentities", "ids": "|".join(ids.values()),
+                                            "props": "claims"}).get("entities") or {}
+    except Exception as exc:
+        log.info("movie: no Commons categories (Wikidata: %s)", type(exc).__name__)
+        return out
+    for i, qid in ids.items():
+        claim = ((entities.get(qid) or {}).get("claims") or {}).get("P373") or [{}]
+        category = ((claim[0].get("mainsnak") or {}).get("datavalue") or {}).get("value")
+        if not category:
+            continue
+        try:
+            files = _api(cfg, COMMONS_API, {"action": "query", "generator": "categorymembers",
+                                            "gcmtitle": f"Category:{category}", "gcmtype": "file", "gcmlimit": 40,
+                                            "prop": "imageinfo", "iiprop": "url|size", "iiurlwidth": 1920})
+        except Exception as exc:
+            log.info("movie: no Commons photos of %s (%s)", actors[i], type(exc).__name__)
+            return out                                          # Wikimedia is busy: ask nothing more now
+        have = {n for n, _ in out[i]}
+        for pg in ((files.get("query") or {}).get("pages") or {}).values():
+            name = pg.get("title", "").removeprefix("File:")
+            info = (pg.get("imageinfo") or [{}])[0]
+            if (PHOTO_FILE.search(name) and name.replace(" ", "_") not in {h.replace(" ", "_") for h in have}
+                    and min(info.get("width", 0), info.get("height", 0)) >= PORTRAIT_MIN):
+                out[i].append((name, info.get("thumburl") or info.get("url", "")))
+    return out
+
+
+def actor_portraits(cfg: Config, actors: list[str], folder: Path, avoid: list | None = None) -> dict[int, list[dict]]:
+    """{actor index: [pictures]}: up to PORTRAITS_EACH different free photos per actor, each with a face, none a
+    repeat of another or of a picture recent Shorts showed (`avoid`, fingerprints). Never raises."""
+    import cv2
+    import random
+    import time
+    import urllib.parse
+    from .imagesearch import hash_of
+    from .newsimage import download_retry, is_duplicate, set_wikimedia_contact
+    set_wikimedia_contact(str(cfg.news.get("wikimedia_contact", "")))
+    try:
+        candidates = portrait_candidates(cfg, actors)
+    except Exception as exc:
+        log.info("movie: no actor portraits (%s)", type(exc).__name__)
+        return {}
+    recent = list(avoid or [])
+    seen: list = []
+    out: dict[int, list[dict]] = {}
+
+    def keep(i: int, actor: str, dest: Path, name: str) -> None:
+        out.setdefault(i, []).append(
+            {"file": dest, "kind": "portrait", "film": i, "actor": actor,
+             "credit": f"Photo of {actor}: Wikimedia Commons https://commons.wikimedia.org/wiki/File:"
+                       f"{urllib.parse.quote(name.replace(' ', '_'))}"})
+
+    for i, actor in enumerate(actors):
+        options = candidates.get(i, [])
+        lead, rest = options[:1], options[1:]
+        random.Random(f"{actor}{datetime.now():%Y%m%d%H}").shuffle(rest)   # a different set from Short to Short
+        spare = None                   # a photo recent Shorts showed: used only if this actor would get none
+        for name, url in [*lead, *rest][:PORTRAITS_EACH * 2]:
+            if len(out.get(i, [])) >= PORTRAITS_EACH:
+                break
+            dest = folder / f"portrait_{i}_{len(out.get(i, []))}.jpg"
+            try:
+                time.sleep(PHOTO_PAUSE)
+                raw, _ = download_retry(url, 15_000_000, float(cfg.news["image_timeout"]), tries=1)
+                dest.write_bytes(raw)
+                img = cv2.imread(str(dest))
+                mark = hash_of(dest)
+                if (img is None or min(img.shape[:2]) < PORTRAIT_MIN or not movie_frame.opens_on_a_face([img])
+                        or mark is None or any(is_duplicate(mark, old) for old in seen)):
+                    dest.unlink(missing_ok=True)
+                    continue
+                if any(is_duplicate(mark, old) for old in recent):
+                    if spare is None:
+                        spare = (dest.with_name(f"portrait_{i}_spare.jpg"), name, mark)
+                        dest.replace(spare[0])
+                    else:
+                        dest.unlink(missing_ok=True)
+                    continue
+            except Exception as exc:
+                log.info("movie: a photo of %s was not used (%s)", actor, type(exc).__name__)
+                dest.unlink(missing_ok=True)
+                if "429" in str(exc) or type(exc).__name__ == "WikimediaBusy":
+                    if spare and not out.get(i):
+                        keep(i, actor, spare[0], spare[1])
+                    return out                                  # Wikimedia asked us to slow down: stop here
+                continue
+            seen.append(mark)
+            keep(i, actor, dest, name)
+        if spare and not out.get(i):
+            seen.append(spare[2])
+            keep(i, actor, spare[0], spare[1])                  # better a repeat than no face at all
+        elif spare:
+            spare[0].unlink(missing_ok=True)
+    log.info("movie: actor photos: %s", ", ".join(f"{a} {len(out.get(i, []))}" for i, a in enumerate(actors)))
+    return out
+
+
+def name_moments(words: list, names: list[str]) -> list[tuple[float, int]]:
+    """[(seconds, actor index)] for every time an actor's name is said, first name or surname."""
+    keys = [set(movie.name_parts(n)) for n in names]
+    out = []
+    for w in words:
+        word = re.sub(r"[^a-z]", "", str(w[2]).lower().split("'")[0])
+        for i, parts in enumerate(keys):
+            if word in parts and not (out and out[-1][1] == i and float(w[0]) - out[-1][0] < 1.5):
+                out.append((float(w[0]), i))                     # "Tobey Maguire" is one mention, not two
+    return out
+
+
+def follow_script(draft: Draft, words: list, total: float, clips: list[dict], stills: list[dict],
+                  n: int, portraits: dict | None = None) -> list[dict] | None:
+    """For a Short comparing several films (showdown): `n` visuals in cut order, each cut taken from the film whose
+    actor the narration is talking about at that moment (from the word where the actor is named until the next one).
+    With `portraits` ({actor: [photos]}), a cut in which an actor's name is said shows a photo of that actor - a
+    different one each time - and their film follows. None when the actors cannot all be found in the voiceover;
+    then the usual order is kept."""
+    if len(draft.films) < 2 or len(draft.actors) != len(draft.films) or n <= 0:
+        return None
+    times = mention_times(words, draft.actors)
+    if any(t is None for t in times):
+        log.info("movie: not every actor is named in the voiceover; visuals keep the usual order")
+        return None
+    pools: dict = {i: [] for i in range(len(draft.films))}
+    loose: list[dict] = []
+    for item in [*clips, *stills]:                         # clips first within each film
+        (pools[item["film"]] if item.get("film") in pools else loose).append(item)
+    photos = {i: list(v if isinstance(v, list) else [v]) for i, v in (portraits or {}).items()}
+    moments = name_moments(words, draft.actors)
+    out, at, nxt = [], 0.0, 0
+    for length in cut_lengths(words, total, n):
+        middle = at + length / 2
+        seg = max([i for i, t in enumerate(times) if t <= middle] or [0])
+        order = sorted(pools, key=lambda i: (abs(i - seg), i))     # its own film, else the nearest one
+        due = []                       # names said before this cut's opening moment: a photo never shows early
+        while nxt < len(moments) and moments[nxt][0] < at + min(PHOTO_LEAD, length / 2):
+            due.append(moments[nxt])
+            nxt += 1
+        said = [i for t, i in due[-1:] if t >= at - PHOTO_LATE and photos.get(i)]
+        last = out[-1] if out else {}
+        pick = None
+        if said and not (last.get("kind") == "portrait" and last.get("film") == said[0]):
+            pick = photos[said[0]].pop(0)                          # that actor's face as the name is said
+        pick = pick or next((pools[i].pop(0) for i in order if pools[i]), None) or (loose.pop(0) if loose else None)
+        if pick is None:
+            break
+        out.append(pick)
+        at += length
+    return out if len(out) == n else None
+
+
 def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> Path:
-    from .news import choose_music
+    from .news import _recently_used_pictures, choose_music
     from .news_render import render_news_video
     from .render import has_audio
     data = json.loads((item_dir / "item.json").read_text(encoding="utf-8"))
@@ -287,6 +520,12 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
         shown_clips, shown_stills = clips[:n_clips], stills[:n_stills]
         visuals = movie_frame.calm_ending(movie_frame.face_first(
             interleave([c["file"] for c in shown_clips], [s["file"] for s in shown_stills])))
+        faces = (actor_portraits(cfg, draft.actors, folder, _recently_used_pictures(cfg))
+                 if len(draft.actors) >= 2 else {})
+        if aligned := follow_script(draft, words, total, clips, stills, n_clips + n_stills, faces):
+            visuals = [x["file"] for x in aligned]             # each actor's film while the script talks about them
+            shown_clips = [x for x in aligned if x in clips]
+            shown_stills = [x for x in aligned if x in stills or x.get("kind") == "portrait"]
         track = choose_music(cfg, folder.name)
         info = {"hook": draft.hook, "headline": draft.headline, "kind": "news", "outlet": main.outlet.split(" (")[0],
                 "title": draft.title, "images": visuals, "music": track, "lang": "en", "subjects": draft.films,
@@ -304,20 +543,27 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
             info["remote_render"] = runpod_helper.render
         render = render_news_video(cfg, folder, info, words, dur)
         render.update(mode=mode, clips=len(shown_clips), stills=len(shown_stills), source_audio="stripped",
+                      third_party_clips=sum(bool(c.get("third_party")) for c in shown_clips),
                       visuals_checked=checked, visuals_refused=refused)
 
         # a frame taken from a clip still needs that clip's credit
         urls = {s["url"] for s in shown_stills if s["kind"] == "frame"}
         credited = shown_clips + [c for c in clips[n_clips:] if c["url"] in urls]
-        credit = movie.credit_line(draft, list(dict.fromkeys(c["credit"] for c in credited)))
+        photos = [s["credit"] for s in shown_stills if s.get("credit")]      # free-licence photos: actors, Flickr
+        credit = movie.credit_line(draft, list(dict.fromkeys([*(c["credit"] for c in credited), *photos])))
         music = render.get("music")
         lines = [draft.description, movie.follow_line(cfg)]
         if draft.bucket == "ending_explained":
             lines.append("Contains spoilers.")
-        if any(s.film for s in draft.sources):
+        if any(s.outlet.startswith("Wikipedia") for s in draft.sources):
             lines.append("Facts adapted from Wikipedia, CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/")
-        if any(s["kind"] != "frame" for s in shown_stills):
+        if any("Fandom" in s.outlet for s in draft.sources):
+            lines.append("Comic facts adapted from the Marvel / DC Database (Fandom), CC BY-SA 3.0: "
+                         "https://creativecommons.org/licenses/by-sa/3.0/")
+        if any(s["kind"] not in ("frame", "portrait") for s in shown_stills):
             lines.append("Stills: article pictures and web image search; artwork belongs to its studios and owners")
+        if movie_media.tmdb_enabled():
+            lines.append(movie_media.TMDB_NOTICE)
         if music and music.get("attribution"):
             lines.append(music["attribution"])
         analysis = {
@@ -340,7 +586,10 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
         db.record_files(cfg.database, folder.name, folder)
         db.set_clip_status(cfg.database, folder.name, "rendered")
         db.set_mature_flag(cfg.database, folder.name, draft.mature)        # a warning tag; never skips the story
-        qa.record(cfg, folder, analysis["description_full"])
+        third = render["third_party_clips"]
+        qa.record(cfg, folder, analysis["description_full"],
+                  [f"{third} clip(s) come from other accounts' uploads (Dailymotion), not a studio channel: "
+                   "check the footage and watch for a copyright claim"] if third else None)
         _bookkeeping(cfg, folder, draft, shown_clips, shown_stills)
         return folder
     except Exception as exc:
@@ -406,6 +655,32 @@ def render_slot(cfg: Config, wl: dict, item: Path, queue: dict, max_seconds: flo
                 raise NoFootage(f"{draft['films'][0]}: {exc}; no other candidate: {str(why)[:160]}")
 
 
+REFILL_TRIES = 3               # other buckets tried for each slot that rendered nothing
+
+
+def refill(cfg: Config, wl: dict, queue: dict, lost: list[str], result: dict, seconds: float,
+           bank_file: Path | None) -> None:
+    """Each lost slot is written, voiced and rendered again from another bucket, so a batch is not cut short by
+    a few films without footage. Buckets that already failed in this batch are not asked again."""
+    failed = {b for b, _ in result["failed"]}
+    spare = [b for b in movie.BUCKET_NAMES if b not in failed]
+    for label in lost:
+        for k in range(REFILL_TRIES):
+            if not spare:
+                return
+            bucket = spare.pop(0)
+            try:
+                item = movie.replacement(cfg, wl, bucket, queue, f"{label}x{k}", seconds, bank_file)
+                folder = render_slot(cfg, wl, item, queue, seconds, bank_file)
+                result["made"].append(str(folder))
+                log.info("movie: lost slot %s refilled from %s", label, bucket)
+                spare.append(bucket)                       # it worked: it may serve again later
+                break
+            except Exception as exc:
+                log.warning("movie: refill from %s failed: %s", bucket, str(exc)[:200])
+                result["failed"].append((bucket, str(exc)[:300]))
+
+
 def run_batch(cfg: Config, count: int, only: list[str] | None = None, dry_run: bool = False,
               max_seconds: float = MAX_SECONDS, bank_file: Path | None = None) -> dict:
     """Render the queued Shorts, at most `count`, one at a time. -> {'made': [folders], 'failed': [(bucket, why)]}."""
@@ -422,18 +697,19 @@ def run_batch(cfg: Config, count: int, only: list[str] | None = None, dry_run: b
     result = {"made": [], "failed": [], "queued": [p.name for p in items]}
     if dry_run:
         return result
-    seen_buckets: set[str] = set()
-    for item in items:
+    seconds = min(float(max_seconds), MAX_SECONDS)
+    lost: list[str] = []                                   # slots that rendered nothing, to be refilled below
+    for item in items:                                     # a bucket may hold several slots in a long batch
         bucket = item.name.split("-", 3)[-1]
-        if bucket in seen_buckets:
-            continue
-        seen_buckets.add(bucket)
         try:
-            folder = render_slot(cfg, wl, item, queue, min(float(max_seconds), MAX_SECONDS), bank_file)
+            folder = render_slot(cfg, wl, item, queue, seconds, bank_file)
             result["made"].append(str(folder))
         except Exception as exc:
             log.exception("movie: %s failed to render", bucket)
             result["failed"].append((bucket, str(exc)[:300]))
+            lost.append(item.name.split("-")[2])
+    if lost and not queue.get("film") and not only:
+        refill(cfg, wl, queue, lost, result, seconds, bank_file)
     movie.write_json(movie.work_dir(cfg) / "last_batch.json", {"made": result["made"], "run_id": queue.get("run_id")})
     return result
 

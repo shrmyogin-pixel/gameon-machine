@@ -15,11 +15,12 @@ import logging
 import re
 import shutil
 import urllib.parse
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import competitor_intel, db, factcheck, hookbank, movie_trends, newsimage, promo, watchlist
+from . import competitor_intel, db, factcheck, hookbank, movie_learn, movie_trends, newsimage, promo, watchlist
 from .config import PROJECT_ROOT, Config, expand_path
 from .hookscore import banned_in, closer_banned, names_subject, opener_of, rank_hooks, words_of
 from .lifecycle import clean_link, story_keys
@@ -28,14 +29,19 @@ from .profanity import mask
 log = logging.getLogger("clipper")
 
 WATCHLIST_FILE = PROJECT_ROOT / "config" / "movie_watchlist.json"
-BUCKET_NAMES = ("announcements_roundup", "critic_consensus", "audience_split", "micro_essay", "global_cinema",
-                "aged_audit", "easter_eggs", "ending_explained", "box_office_news", "cinema_experiments")
+# in batch order: the talk of the town first, then deep dives, then the older catalogue formats
+BUCKET_NAMES = ("talk_of_town", "hype_watch", "showdown", "post_credits", "director_signature", "actor_spotlight",
+                "true_story", "fan_theories", "announcements_roundup", "critic_consensus", "audience_split",
+                "micro_essay", "global_cinema", "aged_audit", "easter_eggs", "ending_explained", "box_office_news",
+                "cinema_experiments", "comic_vs_screen")
+MAX_COUNT = 30                 # Shorts one batch may ask for; buckets are cycled to reach it
 MAX_SECONDS = 58.0             # hard ceiling of a movie Short, tail included
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 SOURCE_CHARS = 14000           # source text shown to the writer per Short
 ATTEMPTS = 5                   # sources the writer is shown per slot before it is given up
-BUCKET_ATTEMPTS = {"critic_consensus": 8}      # few articles name enough critics
+BUCKET_ATTEMPTS = {"critic_consensus": 8, "talk_of_town": 7}      # few articles name enough critics; big news is worth more tries
 FEED_ROWS = 3                  # news rows tried before a bucket falls back to its film list
+COMICS = re.compile(r"\bcomics?\b|\bcomic[- ]books?\b", re.I)
 TECHNIQUES = {"lighting": r"\b(light(?:ing|s|ed)?|lit|shadows?|exposure)\b",
               "editing": r"\b(edit(?:ing|ed|or)?|cuts?|montage|long takes?|one[- ]shot|single shot)\b",
               "framing": r"\b(fram(?:e|ed|ing)|composition|aspect ratio|lens(?:es)?|camera|shots?)\b",
@@ -51,6 +57,17 @@ EXPERIMENTS = {
     "illusion": re.compile(r"forced perspective|rotating (?:set|room|corridor|hallway|centrifuge)|centrifuge|practical effects?|"
                            r"in[- ]camera|miniatures?|parabolic|weightless|bullet time|optical illusion|camera trick", re.I),
 }
+# what the source must contain before the writer is asked, for the newer buckets
+POST_CREDITS = re.compile(r"(?:post|mid|end)[- ]credits?|stinger|extended (?:cut|edition|version)|director'?s cut|"
+                          r"deleted scenes?|alternate ending|new footage|additional footage|re-?release", re.I)
+ACCURACY = re.compile(r"historical(?:ly)? (?:in)?accura|inaccura|real[- ]life|true story|based on (?:the )?(?:true|real|life)|"
+                      r"actual events|real events|fictionali[sz]|dramatic licen[cs]e|in reality|the real \w+", re.I)
+THEORY = re.compile(r"\btheor(?:y|ies|ize|ise)|predict|could (?:mean|be|set up)|hints? at|sets? up|clue|foreshadow", re.I)
+PORTRAYED = re.compile(r"\b(?:portray(?:ed|s|al)|played|starred|starring|cast as|as the title character|took over the role|"
+                       r"reprised|reprising)\b", re.I)
+CRAFT = re.compile(r"practical effects?|in[- ]camera|imax|70 ?mm|film stock|long takes?|tracking shot|non-?linear|"
+                   r"symmetr|colou?r palette|lens|steadicam|handheld|score|sound design|editing|storyboard|miniatures?|"
+                   r"cgi|visual effects|real (?:locations?|sets?|explosions?|stunts?)|shot on|cinematograph", re.I)
 CRITIC_AGGREGATE = re.compile(r"\b(rotten tomatoes|metacritic)\b", re.I)
 AUDIENCE_MEASURE = re.compile(r"\b(cinemascore|posttrak|audience score|audiences? polled|exit poll\w*)\b", re.I)
 MATURE = re.compile(r"\b(gore|gory|graphic violence|bloody violence|nudity|sex scenes?|sexual content|sexually explicit)\b", re.I)
@@ -115,6 +132,8 @@ class Draft:
     score_reason: str = ""
     pre_score: float = 0.0               # trend signals + hook strength, 0-10 (movie_trends.pre_score)
     signals: dict = field(default_factory=dict)
+    actors: list = field(default_factory=list)       # showdown: one actor per film, same order (footage follows them)
+    verified: dict = field(default_factory=dict)     # TMDB / Wikidata facts of the main film (movie_metadata), {} = none
 
 
 # ------------------------------------------------------------------ settings + state
@@ -138,13 +157,15 @@ def settings(cfg: Config) -> dict:
 
 
 def plan_slots(buckets: list[dict], count: int, only: list[str] | None = None) -> list[dict]:
-    """Round-robin in watchlist order, at most one Short per bucket per batch. `only` = just those buckets."""
+    """Round-robin in watchlist order: every bucket once before any bucket twice, cycling until `count` slots
+    (at most MAX_COUNT). `only` = just those buckets."""
     if only:
         unknown = [n for n in only if n not in BUCKET_NAMES]
         if unknown:
             raise MovieError(f"unknown bucket(s): {', '.join(unknown)}. Choose from: {', '.join(BUCKET_NAMES)}")
         buckets = [b for b in buckets if b["name"] in only]
-    return buckets[:max(1, min(int(count), len(buckets)))]
+    n = max(1, min(int(count), MAX_COUNT))
+    return [buckets[i % len(buckets)] for i in range(n)] if buckets else []
 
 
 def work_dir(cfg: Config) -> Path:
@@ -207,15 +228,16 @@ def film_covered(past: list[dict], films: list, days: int, now: datetime | None 
 
 
 def duplicate_of(past: list[dict], films: list, angle: str, urls: list, hook: str = "", days: int = 0) -> str:
-    """Why this would repeat an earlier Short ('' = it is new): same film and angle, same source article, or a hook
-    that says the same thing."""
+    """Why this would repeat an earlier Short ('' = it is new): same source article, a hook that says the same thing,
+    or the same film and angle again without a new article (one Wikipedia page tells the same story twice)."""
     mine = {movie_trends.norm(f) for f in films} - {""}
-    links = {clean_link(u) for u in urls if u and "wikipedia.org" not in u}   # one article page serves many angles
+    links = used_links_in(urls)                                  # one Wikipedia page serves many angles
     words = _hook_words(hook, films)
+    new_article = bool(links)
     if angle != "announcements_roundup" and (again := film_covered(past, films, days)):
         return again
     for row in past:
-        if row["angle"] == angle and movie_trends.norm(row["film"]) in mine:
+        if not new_article and row["angle"] == angle and movie_trends.norm(row["film"]) in mine:
             return f"already made a {angle} Short about {row['film']}"
         if row["url"] and clean_link(row["url"]) in links:
             return "that source article was already used"
@@ -225,8 +247,63 @@ def duplicate_of(past: list[dict], films: list, angle: str, urls: list, hook: st
     return ""
 
 
+def earlier_note(past: list[dict], films: list) -> str:
+    """Tells the writer what earlier Shorts about these films already said, so the new one covers something else."""
+    mine = {movie_trends.norm(f) for f in films} - {""}
+    hooks = list(dict.fromkeys(r["hook"] for r in past if r.get("hook") and movie_trends.norm(r["film"]) in mine))
+    if not hooks:
+        return ""
+    return ("\nALREADY COVERED about this film (hooks of earlier Shorts). Tell a clearly different story: another topic, "
+            "scene, person or detail, never a reworded version of these. If the source rows offer nothing new, reply "
+            "with skip:\n" + "\n".join(f"- {h}" for h in hooks[-15:]))
+
+
+# pages that describe a film, not an article about it: sharing one never makes a second Short a repeat
+NOT_AN_ARTICLE = ("wikipedia.org", "themoviedb.org", "wikidata.org")
+
+
+def is_article(url: str) -> bool:
+    return bool(url) and not any(host in url for host in NOT_AN_ARTICLE)
+
+
 def used_links(cfg: Config) -> set[str]:
-    return {clean_link(r["url"]) for r in history(cfg) if r["url"] and "wikipedia.org" not in r["url"]}
+    return {clean_link(r["url"]) for r in history(cfg) if is_article(r["url"])}
+
+
+def verify_film(film: str, year: str = "") -> dict:
+    """TMDB + Wikidata facts for one film: {'canonical_title', 'release_date', 'directors', 'cast', 'tmdb_id',
+    'wikidata_qid', 'sources', 'year_conflict'}. {} when neither could confirm THIS film (another title, no key, no
+    network), so a wrong film's people never reach a script. Never raises."""
+    if not (film or "").strip():
+        return {}
+    try:
+        from .movie_metadata import shared_client
+        facts = shared_client().verify_movie(film.strip(), int(year) if str(year).isdigit() else None)
+        return facts if facts.get("sources") and facts.get("title_match") else {}
+    except Exception as exc:
+        log.info("movie: could not verify %r (%s: %s)", film, type(exc).__name__, str(exc)[:80])
+        return {}
+
+
+def verified_sources(facts: dict, first_id: int) -> list[Source]:
+    """The facts as credited source rows (TMDB, Wikidata), so the writer, the source check and the credit line all see them."""
+    if not facts:
+        return []
+    line = "; ".join(x for x in (
+        f"{facts['canonical_title']} (released {facts.get('release_date') or 'date unknown'})",
+        f"director: {', '.join(facts['directors'])}" if facts.get("directors") else "",
+        f"main cast: {', '.join(facts['cast'])}" if facts.get("cast") else "") if x)
+    rows = []
+    if "TMDB" in facts["sources"] and facts.get("tmdb_id"):
+        rows.append(("TMDB", f"https://www.themoviedb.org/movie/{facts['tmdb_id']}"))
+    if "Wikidata (CC0)" in facts["sources"] and facts.get("wikidata_qid"):
+        rows.append(("Wikidata (CC0)", f"https://www.wikidata.org/wiki/{facts['wikidata_qid']}"))
+    return [Source(first_id + i, outlet, f"VERIFIED FILM FACTS: {facts['canonical_title']}", url, line)
+            for i, (outlet, url) in enumerate(rows)]
+
+
+def used_links_in(urls: list) -> set[str]:
+    return {clean_link(u) for u in urls if is_article(u)}
 
 
 def remember(cfg: Config, draft: Draft) -> None:
@@ -295,20 +372,25 @@ def total(signals: dict) -> float:
 
 
 def feed_sources(cfg: Config, wl: dict, bucket: dict, radar: dict, now: datetime | None = None) -> list[Source]:
-    """Fresh, unused, non-promotional headlines from the bucket's feeds that match its keywords, strongest trend first."""
-    import feedparser
-    from .news import HARD_SKIP, USER_AGENT, parse_feed
+    """Fresh, unused, non-promotional headlines from the bucket's feeds that match its keywords (and its `must` names,
+    "talk" = settings.talk_entities), strongest trend first: a story many outlets are running ranks higher."""
+    from .news import HARD_SKIP, parse_feed
     from .lifecycle import url_key
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=float(wl["settings"].get("feed_hours", 96)))
     keywords = re.compile(bucket.get("keywords") or ".", re.I)
+    must = bucket.get("must") or ""
+    must = re.compile(wl["settings"].get("talk_entities", ".") if must == "talk" else must or ".", re.I)
     seen = db.seen_story_keys(cfg.database) if cfg.database.exists() else set()
     used = used_links(cfg)
     found = []
     for name in bucket.get("feeds") or []:
         try:
-            parsed = feedparser.parse(wl["feeds"][name], agent=USER_AGENT)
-            found += parse_feed(name, parsed, cutoff)
+            url = wl["feeds"][name]
+            for s in parse_feed(name, movie_trends.parse_url(url), cutoff):
+                if movie_trends.is_reddit(url):
+                    s.summary = movie_trends.scrub(s.summary)
+                found.append(s)
         except Exception as exc:
             log.warning("movie: feed %s failed (%s: %s)", name, type(exc).__name__, str(exc)[:100])
     out, titles = [], set()
@@ -317,13 +399,16 @@ def feed_sources(cfg: Config, wl: dict, bucket: dict, radar: dict, now: datetime
         if (s.title.lower() in titles or clean_link(s.link) in used or url_key(s.link) in seen
                 or any(k in seen for k in story_keys(s.link, s.title))):
             continue
-        if not keywords.search(text) or HARD_SKIP.search(f"{text} {s.link}") or NEVER.search(text):
+        if not keywords.search(text) or not must.search(text) or HARD_SKIP.search(f"{text} {s.link}") or NEVER.search(text):
             continue
         if watchlist.PROMOTIONAL.search(text) or promo.is_deal(s.title):
             continue
         titles.add(s.title.lower())
-        out.append(Source(0, s.outlet, s.title, s.link, s.summary, s.published,
-                          signals=row_signals(radar, s.title, s.published, now)))
+        signals = row_signals(radar, s.title, s.published, now)
+        if wide := movie_trends.coverage(s.title, radar.get("rows", []), s.outlet):
+            signals["buzz"] = round(min(signals["buzz"] + 0.5 * min(wide, 4), 2.5), 2)
+            signals["why"] = f"{signals['why']}; {wide} other outlet(s) on the same names"
+        out.append(Source(0, s.outlet, s.title, s.link, s.summary, s.published, signals=signals))
     out.sort(key=lambda r: total(r.signals), reverse=True)
     for i, row in enumerate(out, start=1):
         row.id = i
@@ -331,18 +416,24 @@ def feed_sources(cfg: Config, wl: dict, bucket: dict, radar: dict, now: datetime
 
 
 RELEASED_ONLY = ("critic_consensus", "audience_split", "ending_explained", "micro_essay", "aged_audit",
-                 "cinema_experiments")
+                 "cinema_experiments", "true_story", "post_credits")
+UPCOMING_ONLY = ("hype_watch",)
 
 
 def trending_articles(wl: dict, bucket: dict, radar: dict, now: datetime | None = None) -> list[tuple[str, dict]]:
     """[(Wikipedia article, signals)] of the trending films this bucket could cover, strongest first. The watchlist's
-    own film lists are only used when settings.catalog_fallback is true."""
+    own film lists are only used when settings.catalog_fallback is true. A bucket about a role or a person
+    ("trending": false) takes no single film from the radar."""
+    if bucket.get("trending") is False:
+        return []
     year = (now or datetime.now(timezone.utc)).year
     name = bucket["name"]
     out = []
     for film in radar.get("films", []):
         released = int(film["year"]) <= year if film.get("year") else False
         if not film.get("article") or (name in RELEASED_ONLY and not released):
+            continue
+        if name in UPCOMING_ONLY and released:                # "upcoming film" articles carry no year yet
             continue
         seen_by_public = bool(film.get("netflix") or film.get("box_office")) or (released and int(film["year"]) < year)
         if name in ("ending_explained", "audience_split") and not seen_by_public:
@@ -360,21 +451,68 @@ def trending_articles(wl: dict, bucket: dict, radar: dict, now: datetime | None 
     return out
 
 
-def evergreen_articles(bucket: dict, now: datetime | None = None) -> list[tuple[str, dict]]:
-    """The bucket's own films, for buckets about documented film history ("evergreen": true): the ones people are
-    reading about most right now come first, scored like any trend."""
+def subject_name(article: str) -> str:
+    """What a role or person article is about: "Batman in film" -> "Batman", "George Miller (filmmaker)" -> "George Miller"."""
+    name = re.sub(r"\s*\([^)]*\)\s*$", "", article).strip()
+    return re.sub(r"\s+in (?:film|other media)$", "", name, flags=re.I).strip()
+
+
+def hot_pattern(bucket: dict, article: str) -> str:
+    """The names that put this subject in today's news: settings in the bucket's hot_words, else its last name."""
+    given = (bucket.get("hot_words") or {}).get(article)
+    if given:
+        return given
+    last = subject_name(article).split()[-1]
+    return re.escape(last) if len(last) > 3 else re.escape(subject_name(article))
+
+
+def evergreen_articles(bucket: dict, now: datetime | None = None, radar: dict | None = None) -> list[tuple[str, dict]]:
+    """The bucket's own films, roles or people, for buckets about documented film history ("evergreen": true): the
+    ones in today's headlines or read about most right now come first, scored like any trend."""
     if not bucket.get("evergreen"):
         return []
     now = now or datetime.now(timezone.utc)
     titles = bucket.get("films") or []
     views = movie_trends._safe("page view", lambda: movie_trends.page_views(titles), {}) if titles else {}
+    heads = [r.get("title", "") for r in (radar or {}).get("rows", [])]
+    subject = bool(bucket.get("subject"))
     rows = []
     for title in titles:
         parts = movie_trends.score_parts({"views": views.get(title, [])}, now)
-        why = f"known on-set story; {parts['views_per_day']:,} Wikipedia views a day ({parts['view_ratio']}x its usual)"
-        rows.append((title, {"velocity": parts["velocity"], "recency": parts["recency"], "buzz": parts["buzz"],
-                             "film": film_name(title), "why": why}))
+        hot = re.compile(rf"(?<![A-Za-z]){hot_pattern(bucket, title)}(?![a-z])") if subject else None
+        news = [h for h in heads if hot and hot.search(h)]
+        recency = round(2.5 * min(len(news) / 3, 1.0), 2) if news else parts["recency"]
+        why = (f"{'in the news: ' + news[0][:80] + '; ' if news else ''}"
+               f"{parts['views_per_day']:,} Wikipedia views a day ({parts['view_ratio']}x its usual)")
+        rows.append((title, {"velocity": parts["velocity"], "recency": recency, "buzz": parts["buzz"],
+                             "film": subject_name(title) if subject else film_name(title),
+                             "why": why if subject else f"known on-set story; {why}"}))
     return sorted(rows, key=lambda r: -(r[1]["velocity"] + r[1]["recency"] + r[1]["buzz"]))
+
+
+SKIP_SECTIONS = re.compile(r"^(references|see also|external links|notes|bibliography|further reading|video games?|"
+                           r"television|animation|comics?|novels?|board games|music|radio|stage|internet|lego|"
+                           r"miscellaneous|merchandise|toys|theme parks?|podcasts?|fine arts|comic strips|books)\b", re.I)
+
+
+def sampled_sections(text: str, limit: int = SOURCE_CHARS) -> str:
+    """The lead and a fair slice of every film section, for a role's whole screen history ("Batman in film")."""
+    sections = {k: v for k, v in split_sections(text).items() if k and v.strip() and not SKIP_SECTIONS.search(k)}
+    if not sections:
+        return ""
+    share = max((limit - 1000) // len(sections), 350)
+    body = [f"[{k}]\n{v[:share]}" for k, v in sections.items()]
+    return "\n\n".join([split_sections(text)[""][:1000], *body])[:limit]
+
+
+def bucket_body(bucket: dict, text: str) -> str:
+    """The part of an article this bucket's writer sees: named sections, sections matching a pattern, or a sample."""
+    if bucket.get("section_mode") == "sampled":
+        return sampled_sections(text)
+    wanted = list(bucket.get("sections") or [])
+    if pattern := bucket.get("section_pattern"):
+        wanted += [k for k in split_sections(text) if k and re.search(pattern, k, re.I) and k not in wanted]
+    return pick_sections(text, wanted)
 
 
 def article_source(cfg: Config, bucket: dict, article: str, signals: dict) -> Source | None:
@@ -383,10 +521,10 @@ def article_source(cfg: Config, bucket: dict, article: str, signals: dict) -> So
     except Exception as exc:
         log.warning("movie: no Wikipedia text for %s (%s)", article, type(exc).__name__)
         return None
-    body = pick_sections(text, bucket.get("sections") or [])
+    body = bucket_body(bucket, text)
     if not body:
         return None
-    film = film_name(article)
+    film = subject_name(article) if bucket.get("subject") else film_name(article)
     return Source(1, "Wikipedia (CC BY-SA 4.0)", film, wiki_url(article), body, None, film, signals)
 
 
@@ -414,15 +552,43 @@ def source_sets(cfg: Config, wl: dict, bucket: dict, radar: dict, film: str = ""
             if len(rows) >= 4:                                   # 4-5 films are chosen from one list of headlines
                 yield [_with_article(r, timeout, 2200) if i < 8 else r for i, r in enumerate(rows[:30])]
             return
-        for row in rows[:FEED_ROWS]:
+        for row in rows[:int(bucket.get("feed_rows", FEED_ROWS))]:
             yield [_with_article(row, timeout, SOURCE_CHARS)]
     candidates = trending_articles(wl, bucket, radar)[:20]
     have = {movie_trends.norm(a) for a, _ in candidates}
-    candidates += [c for c in evergreen_articles(bucket) if movie_trends.norm(c[0]) not in have]
+    candidates += [c for c in evergreen_articles(bucket, radar=radar) if movie_trends.norm(c[0]) not in have]
     for article, signals in candidates:
         source = article_source(cfg, bucket, article, signals)
-        if source:
+        if not source:
+            continue
+        if not (comic := (bucket.get("pairs") or {}).get(article)):
             yield [source]
+        elif other := comic_source(cfg, comic, source):
+            yield [source, other, *more_comic_sources(bucket, article, source)]
+
+
+def comic_source(cfg: Config, article: str, film: Source) -> Source | None:
+    """The comic storyline's own plot, beside the film's, so differences come from two sources and not from memory."""
+    found = article_source(cfg, {"section_pattern": "plot|synopsis|storyline|premise|summary|original story|prelude|knightfall|knightsend"}, article, film.signals)
+    if not found:
+        return None
+    found.id, found.film, found.title = 2, film.film, f"THE COMIC: {article} (the other rows are the film)"
+    return found
+
+
+def more_comic_sources(bucket: dict, article: str, film: Source) -> list[Source]:
+    """The comic's Marvel / DC Database page (CC BY-SA 3.0) and Wikidata facts about the film, when they exist."""
+    from . import movie_sources as extra
+    out: list[Source] = []
+    if page := (bucket.get("fandom") or {}).get(article):
+        title, url, text = extra.fandom_text(page[0], page[1])
+        if len(text) >= 1500:                                   # a stub or a redirect to another page tells nothing
+            out.append(Source(3, f"{extra.FANDOM[page[0]][1]} (Fandom, {extra.FANDOM_LICENSE})",
+                              f"THE COMIC (detailed): {title}", url, text, None, film.film, film.signals))
+    url, facts = extra.wikidata_facts(film.film)
+    if facts:
+        out.append(Source(4 if out else 3, "Wikidata (CC0)", "FACTS about the film", url, facts, None, "", film.signals))
+    return out
 
 
 def _with_article(row: Source, timeout: float, limit: int) -> Source:
@@ -441,11 +607,24 @@ def source_gap(bucket: str, sources: list) -> str:
         return "no critic aggregate in the source"
     if bucket == "cinema_experiments" and not any(r.search(text) for r in EXPERIMENTS.values()):
         return "the source describes no on-set experiment"
+    if bucket == "comic_vs_screen" and not COMICS.search(text):
+        return "the source says nothing about the comics behind the film"
+    if bucket == "post_credits" and not POST_CREDITS.search(text):
+        return "the source describes no post-credits scene, extended cut or deleted scene"
+    if bucket == "true_story" and not ACCURACY.search(text):
+        return "the source says nothing about the real story behind the film"
+    if bucket == "fan_theories" and not THEORY.search(text):
+        return "the source has no fan theory"
+    if bucket == "showdown" and len(PORTRAYED.findall(text)) < 3:
+        return "the source does not describe three or more actors in the role"
+    if bucket == "director_signature" and not CRAFT.search(text):
+        return "the source describes no filmmaking technique of this director"
     return ""
 
 
 # ------------------------------------------------------------------ writer
 TASKS = {
+    "comic_vs_screen": "Compare this superhero film with the comics it adapts: one or two CONCRETE differences (story, character, costume, fate or order of events) that the source states, what the comic did and what the film did instead. When there is a THE COMIC row, a difference is something its plot and the film's plot clearly tell differently; never treat something one of them just leaves out as a difference. Say which worked better ONLY by quoting what the source reports (a named critic, a filmmaker's reason, reception); otherwise lay out both sides and give no verdict of your own. Never describe a comic or a film detail from memory; reply with skip if the rows show no actual difference.",
     "announcements_roundup": "Choose 4 or 5 DIFFERENT upcoming movies from the rows, each from a row that is itself news about that unreleased film (never a streaming, home-release or old-film story). For each give what its row states: release date or window, main cast, director. List them in 'films' with the row id of each in 'source_ids' (same order).",
     "critic_consensus": "Sum up what critics praised AND what they criticised about this released film. In 'critics' list every critic or publication named in the source whose argument you used or weighed: at least {min_critics}, at most 20, each as {{\"name\": ..., \"stance\": \"positive\" | \"negative\" | \"mixed\", \"point\": ...}}. Names must be written exactly as in the source. Include at least two negative or mixed points. If the source names fewer than {min_critics}, reply with skip.",
     "audience_split": "Contrast the critics' score with the audience measure (CinemaScore, PostTrak or audience score), name both with their numbers, then explain the likely reasons for the gap using only what the source says. If critics and audiences did not really disagree, reply with skip.",
@@ -456,6 +635,14 @@ TASKS = {
     "ending_explained": "Explain this film's ending (or post-credits scene) clearly. State what happens, then what it means; mark interpretation as interpretation. This contains spoilers.",
     "cinema_experiments": "Tell ONE behind-the-scenes filmmaking experiment from this film that the source itself describes. Put its type in 'experiment': 'reaction' (a real, unscripted actor reaction that stayed in the cut), 'preparation' (an unusual actor preparation or method experiment) or 'illusion' (a director's practical camera, set or physics trick). Say what they did, why, and what the viewer sees on screen because of it. If the source only says something is rumoured or reported, say so. State a weight change or risky preparation only as a fact, never as something to admire or copy. If the only story involves injury, real distress, abuse, mistreatment or harm to an animal, reply with skip. If the hook pattern's angle does not fit what happened, keep its shape but tell the truth.",
     "box_office_news": "Analyse this casting, delay or box-office story: what happened, the figures given, and why it matters. If the row is gossip with no film news, reply with skip.",
+    "talk_of_town": "This is the movie story everyone is talking about right now (casting, a director's plan, a sequel, a reboot, a reveal). Say what happened, what is CONFIRMED versus only reported or rumoured (say 'reportedly' for the latter), and why fans care. In 'films' list FIRST the film or project the story is about, exactly as the source names it, then up to 3 released films the source names that can show it on screen (for an untitled or unreleased project, the franchise's or the person's earlier films). If the row is gossip about a private life or has no film news, reply with skip.",
+    "hype_watch": "Everything we know so far about this UPCOMING film people are excited about: the confirmed cast, premise, director, release date and the latest update, only as the source states them. Mark rumours and leaks as such. End on what is still unknown. If the source is about a film already released, reply with skip.",
+    "showdown": "Compare 3 to 5 actors who played this same role, in release order: for each, the film and year and ONE concrete thing the source says made that version different (tone, costume, reception, box office, a casting story). Do not crown a winner unless the source itself ranks them; let the viewer decide. Name the role or franchise in the hook. In 'films' list one film per actor, exactly as the source names it, and in 'actors' each actor's full name in the SAME order; say every actor's name in the script when their part starts (the footage changes to their film at that word).",
+    "post_credits": "Explain the post-credits or mid-credits scene, or what an extended cut, re-release or deleted scene adds, exactly as the source describes it: what is shown, then what it sets up next. Mark speculation as speculation. This contains spoilers. If the source describes no such scene or added footage, reply with skip.",
+    "director_signature": "Tell ONE signature technique or experiment of this director that the source describes (for example practical effects instead of CGI, IMAX film, non-linear time, symmetry, long takes, sound) and show it in 1 to 3 of their films the source names: what they did and what it does to the viewer. Name the director in the hook. In 'films' list those films exactly as the source names them.",
+    "actor_spotlight": "An actor's career moment from the source: a role they turned down or almost played, a transformation, an audition, a looking-back interview, or a director explaining a casting choice. Say what happened and what it changed for the film. Never anything about their private life, health, relationships or legal matters; if that is the story, reply with skip. In 'films' list the films named in the source, main one first.",
+    "true_story": "The real story behind this film: what the film shows, then what really happened according to the source, and the biggest difference or the detail that is even stranger in real life. Keep real people's private lives out of it and describe nothing graphic. If the source says nothing about the real events or the film's accuracy, reply with skip.",
+    "fan_theories": "Present the fan theory in the source as a THEORY, never as fact: what fans think, the clues they point to (only the ones in the source), and what would confirm or break it. Never name or quote a user handle; say 'fans' or 'one fan theory'. If the row is not a theory about a film or franchise, reply with skip.",
 }
 
 PROMPT = """You write one vertical movie Short for the CinemaSpark channel, watched by casual movie fans. Follow the hook, filler and closing rules of the voice file below; it was written for gaming, so apply its style to film.
@@ -490,7 +677,7 @@ RULES
 - mature: true when the film's footage may show gore, graphic violence, nudity or sexual content; say why in mature_reason.
 
 Reply with STRICT JSON only. Either {{"skip": "why"}} or
-{{"films": ["..."], "source_ids": [1], "technique": "", "experiment": "", "critics": [], "hooks": ["","","","",""], "hook_pattern": "{pattern_id}", "script_body": "...", "headline": "max 70 chars", "title": "25-60 chars", "description": "one line, max 90 chars", "tags": ["8-15 tags"], "hashtags": ["#..."], "score": 6, "score_reason": "...", "mature": false, "mature_reason": "", "sensitive": false, "sensitive_reason": ""}}"""
+{{"films": ["..."], "actors": [], "source_ids": [1], "technique": "", "experiment": "", "critics": [], "hooks": ["","","","",""], "hook_pattern": "{pattern_id}", "script_body": "...", "headline": "max 70 chars", "title": "25-60 chars", "description": "one line, max 90 chars", "tags": ["8-15 tags"], "hashtags": ["#..."], "score": 6, "score_reason": "...", "mature": false, "mature_reason": "", "sensitive": false, "sensitive_reason": ""}}"""
 
 
 def angle_for(wl: dict, sources: list) -> dict:
@@ -581,6 +768,15 @@ def fact_problems(bucket: str, draft: Draft, data: dict, min_critics: int) -> li
             problems.append("'experiment' must be reaction, preparation or illusion")
         elif not EXPERIMENTS[kind].search(source):
             problems.append(f"the source describes no {kind} experiment")
+    if bucket == "comic_vs_screen" and not COMICS.search(draft.script):
+        problems.append("the script must say what the comics did")
+    if bucket == "showdown" and not 3 <= len(draft.films) <= 5:
+        problems.append("a showdown compares 3 to 5 films, one per actor")
+    if bucket == "fan_theories":
+        if not re.search(r"\b(theor\w*|fans? (?:think|believe|suspect|say|point)|could|might|maybe|if)\b", draft.script, re.I):
+            problems.append("the script must present the theory as a theory")
+        if re.search(r"(?<!\w)/?u/\w{3,}", claims):
+            problems.append("never name a Reddit user")
     if bucket == "micro_essay":
         technique = str(data.get("technique") or "").lower()
         if technique not in TECHNIQUES:
@@ -634,6 +830,8 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
     if d.get("hook_pattern") != pattern["id"]:
         raise MovieError(f"'hook_pattern' must be \"{pattern['id']}\" and the first hook must follow it")
     names = [" ".join(words_of(f)) for f in films]                  # "Mad Max: Fury Road" is spoken without the colon
+    if bucket.get("subject") and sources[0].film:                    # a role or a person: "Batman", "Christopher Nolan"
+        names.append(" ".join(words_of(sources[0].film)))
     chosen = rank_hooks([hooks[0]], names)[0]                       # the slot's own pattern, never another one
     if not chosen.valid:
         raise MovieError("the first hook is invalid: " + "; ".join(chosen.reasons))
@@ -673,6 +871,10 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
     by_id = {x.id: x for x in sources}
     if not isinstance(ids, list) or not ids or any(i not in by_id for i in ids):
         raise MovieError("'source_ids' must list the ids of the rows used")
+    if name == "comic_vs_screen" and len(sources) > 1 and sources[1].title.startswith("THE COMIC"):
+        ids = [x.id for x in sources]                       # both sides are used and credited
+    if isinstance(ids, list):                               # verified film facts that were shown are credited too
+        ids = [*ids, *(x.id for x in sources if x.title.startswith("VERIFIED FILM FACTS"))]
     used = [by_id[i] for i in dict.fromkeys(ids)]
     reasons = [str(d.get("mature_reason") or "")] if d.get("mature") is True else []
     reasons += sorted({m.group(0).lower() for m in MATURE.finditer(" ".join(x.text for x in used))})
@@ -691,9 +893,28 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
                   pre_score=movie_trends.pre_score(
                       {k: sum(x.signals.get(k, 0.0) for x in used) / len(used) for k in ("velocity", "recency", "buzz")},
                       chosen.total))
+    if name == "showdown":
+        draft.actors = showdown_actors(d, films, body)
     if problems := fact_problems(name, draft, d, int(wl["settings"]["min_critics"])):
         raise MovieError("source check failed: " + "; ".join(problems))
     return draft
+
+
+def name_parts(name: str) -> list[str]:
+    """The words of a person's name a script may use for them ("Tobey Maguire" -> tobey, maguire)."""
+    return [w.lower() for w in re.findall(r"[A-Za-z]{3,}", name or "")]
+
+
+def showdown_actors(d: dict, films: list, body: str) -> list[str]:
+    """The writer's actors, one per film in the same order, each said in the script. Raises MovieError."""
+    actors = d.get("actors")
+    if not isinstance(actors, list) or len(actors) != len(films) or not all(isinstance(a, str) and a.strip() for a in actors):
+        raise MovieError("'actors' must list one actor per film, in the same order as 'films'")
+    spoken = set(re.findall(r"[a-z]{3,}", body.lower()))
+    missing = [a for a in actors if not set(name_parts(a)) & spoken]
+    if missing:
+        raise MovieError("say every actor's name in the script: " + ", ".join(missing))
+    return [mask(a.strip()) for a in actors]
 
 
 def without_footage(cfg: Config, now: datetime | None = None) -> set[str]:
@@ -736,12 +957,22 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                 log.info("movie: %s: skipped: %s", name, repeat)
                 last = repeat
                 continue
+            facts = verify_film(about[0], release_year(first))
+            if facts.get("year_conflict"):
+                last = f"{about[0]}: TMDB / Wikidata say this title is another year's film"
+                log.info("movie: %s: skipped: %s", name, last)
+                continue
+            sources = [*sources, *verified_sources(facts, max(s.id for s in sources) + 1)]
+        else:
+            facts = {}
         if gap := source_gap(name, sources):
             log.info("movie: %s: %s: %s", name, first.title[:60], gap)
             last = gap
             continue
         tried += 1
-        prompt = build_prompt(cfg, wl, name, sources, pattern, openers, radar.get("notes", ""))
+        covered = "" if name == "announcements_roundup" else earlier_note(past, about)
+        prompt = build_prompt(cfg, wl, name, sources, pattern, openers,
+                              radar.get("notes", "") + (radar.get("lessons") or {}).get(name, "") + covered)
         note = ""
         for _ in range(int(cfg.ai["retries"]) + 1):
             try:
@@ -749,8 +980,14 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                 if not draft:
                     last = "the writer skipped the source"
                     break
-                films = draft.films if name == "announcements_roundup" else draft.films[:1]
-                if movie_trends.norm(films[0]) in bare:
+                films = draft.films                       # every film it is about: a story's subject may not be first
+                if name != "announcements_roundup":
+                    same = movie_trends.norm(films[0]) == movie_trends.norm(about[0])
+                    own = facts if same else verify_film(films[0], draft.year)
+                    if own.get("year_conflict"):
+                        raise MovieError(f"{films[0]}: TMDB / Wikidata say this title is another year's film")
+                    draft.verified = own
+                if name != "announcements_roundup" and movie_trends.norm(films[0]) in bare:
                     raise MovieError(f"{films[0]} had too little clean footage today; pick another film or skip")
                 if repeat := duplicate_of(past, films, name, [s.link for s in draft.sources], draft.hook, days):
                     raise MovieError(f"this repeats an earlier Short: {repeat}")
@@ -929,6 +1166,8 @@ def current_radar(cfg: Config, wl: dict) -> dict:
     bench = competitor_intel.benchmarks(cfg, wl)
     radar = competitor_intel.apply(movie_trends.radar(cfg, wl), bench)
     radar["notes"] = competitor_intel.writer_notes(bench)
+    stats = movie_learn.bucket_stats(cfg)                     # what review kept and rejected, per bucket
+    radar["lessons"] = {name: movie_learn.lessons(stats, name) for name in BUCKET_NAMES}
     return radar
 
 
@@ -953,8 +1192,9 @@ def replacement(cfg: Config, wl: dict, name: str, queue: dict, label: str, max_s
     for other in queue.get("items", []):                       # nothing another queued slot is about
         queued = _read_json(Path(other) / "item.json", {}).get("draft")
         if queued:
-            past += [{"film": x, "angle": queued["bucket"], "url": "", "hook": queued["hook"], "created": now}
-                     for x in queued["films"][:1]]
+            link = next((s["link"] for s in queued.get("sources", [])), "")
+            past += [{"film": x, "angle": queued["bucket"], "url": link, "hook": queued["hook"], "created": now}
+                     for x in queued["films"]]
             openers.append(opener_of(queued["hook"]))
     draft = write_draft(cfg, wl, bucket, pattern, openers, current_radar(cfg, wl), past)
     log.info("movie: %s: AI %.1f, pre-score %.1f (%s)", name, draft.score, draft.pre_score, draft.signals.get("why", ""))
@@ -968,6 +1208,13 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
             max_seconds: float = MAX_SECONDS, bank_file: Path | None = None, film: str = "", remake: bool = False) -> dict:
     """Scripts and voiceovers for every slot, one after another. -> {'items': [...], 'failed': [(bucket, why)]}."""
     wl = load_watchlist()
+    order = list({b["name"]: b for b in plan_slots(wl["buckets"], MAX_COUNT, only)}.values())   # each bucket once
+    if not only and not film:                                # review decides who goes first (movie_learn)
+        stats = movie_learn.bucket_stats(cfg)
+        order = movie_learn.learned_order(order, stats)
+        if not dry_run:
+            movie_learn.write_playbook(cfg, stats, [b["name"] for b in order])
+        log.info("movie: learned bucket order: %s", ", ".join(b["name"] for b in order))
     slots = plan_slots(wl["buckets"], count, only)
     max_seconds = min(float(max_seconds), MAX_SECONDS)
     voice_ref = voice_ref or expand_path(str(settings(cfg)["voice_ref"]))
@@ -986,31 +1233,41 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
     radar = current_radar(cfg, wl)
     past = history(cfg)
     openers: list[str] = []
-    for n, bucket in enumerate(slots, start=1):
+    target, made, n, turn = len(slots), 0, 0, 0
+    dead: set[str] = set()                                   # buckets with nothing left today: never asked again
+    taken: Counter = Counter()                               # hook patterns handed out in this run
+    while made < target and len(dead) < len(order) and n < target + len(order):
+        bucket = order[turn % len(order)]
+        turn += 1
         name = bucket["name"]
-        log.info("movie: slot %d/%d: %s", n, len(slots), name)
+        if name in dead:
+            continue
+        n += 1
+        log.info("movie: slot %d (%d/%d made): %s", n, made, target, name)
         try:
-            pattern = hookbank.choose(bank, name)
+            pattern = hookbank.choose(bank, name, taken)
             if not pattern:
                 raise MovieError("data/hook_bank.json has no hook pattern for this bucket")
             draft = write_draft(cfg, wl, bucket, pattern, openers, radar, past, film, remake)
-            now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")      # no film twice in one batch either
-            past += [{"film": x, "angle": name, "url": s.link, "hook": draft.hook, "created": now} for x in draft.films[:1]
-                     for s in draft.sources[:1]]
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")      # later slots see this one
+            past += [{"film": x, "angle": name, "url": s.link, "hook": draft.hook, "created": now} for x in draft.films
+                     for s in draft.sources[:1]]                # every film it covers
             log.info("movie: %s: AI %.1f, pre-score %.1f (%s)", name, draft.score, draft.pre_score,
                      draft.signals.get("why", ""))
             openers.append(opener_of(draft.hook))
+            taken[pattern["id"]] += 1
             queue["drafts"].append(to_json(draft))
-            if dry_run:
-                continue
-            folder = work_dir(cfg) / "queue" / f"{run_id}-{n}-{name}"
-            voiced_item(cfg, draft, folder, voice_ref, max_seconds)
-            queue["items"].append(str(folder))
+            if not dry_run:
+                folder = work_dir(cfg) / "queue" / f"{run_id}-{n}-{name}"
+                voiced_item(cfg, draft, folder, voice_ref, max_seconds)
+                queue["items"].append(str(folder))
+            made += 1
         except Exception as exc:
             if not isinstance(exc, MovieError):
                 log.exception("movie: %s failed", name)
-            log.warning("movie: %s gave nothing: %s", name, str(exc)[:300])
+            log.warning("movie: %s gave nothing: %s; the next bucket fills its place", name, str(exc)[:300])
             queue["failed"].append([name, str(exc)[:300]])
+            dead.add(name)
     if not dry_run:
         for old in (work_dir(cfg) / "queue").glob("*"):            # an earlier run's leftovers are not rendered later
             if old.is_dir() and not old.name.startswith(run_id):

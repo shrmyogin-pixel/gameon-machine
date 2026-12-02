@@ -183,6 +183,8 @@ def tags_of(film: dict) -> list[str]:
         out.append("upcoming")
     if film.get("eggs"):
         out.append("easter eggs")
+    if film.get("tmdb_upcoming"):
+        out.append("TMDB upcoming")
     return out
 
 
@@ -220,11 +222,15 @@ def candidates(cfg: Config, radar: dict, past: list[dict], days: int, ai: bool =
     out = []
     for i, film in enumerate(films):
         made = sorted({r["angle"] for r in past if movie_trends.norm(r["film"]) == movie_trends.norm(film["title"])})
+        facts = movie.verify_film(film["title"], str(film.get("year") or ""))      # TMDB + Wikidata (cached a week)
         out.append({"film": film["title"], "article": film.get("article", ""), "tags": tags_of(film),
+                    "verified": facts.get("sources", []), "release": facts.get("release_date", ""),
+                    "director": ", ".join(facts.get("directors", [])[:2]),
                     "pre_score": movie_trends.trend_score(film),            # signals only: a hook adds up to 2 more
                     "ai_score": scores.get(i, (None, ""))[0], "ai_reason": scores.get(i, (None, ""))[1],
                     "competitor_shorts": film.get("competitors", 0), "made": made,
-                    "blocked": movie.film_covered(past, [film["title"]], days)})
+                    "blocked": movie.film_covered(past, [film["title"]], days)
+                    or ("TMDB / Wikidata say this is another year's film" if facts.get("year_conflict") else "")})
     out.sort(key=lambda c: (bool(c["blocked"]), -(c["pre_score"] + (c["ai_score"] or 0))))
     return out
 
@@ -245,6 +251,7 @@ def run(cfg: Config, refresh: bool = False, ai: bool = True) -> int:
     for c in rows:
         ai_text = "-" if c["ai_score"] is None else f"{c['ai_score']:g}"
         print(f"  ai {ai_text:>3}  pre {c['pre_score']:<4g} {c['film']}  [{', '.join(c['tags']) or '-'}]"
+              + (f"  verified: {' + '.join(c['verified'])}" if c.get("verified") else "")
               + (f"  BLOCKED: {c['blocked']}" if c["blocked"] else ""))
     print(f"Saved {path_of(cfg)}")
     return 0 if data["channels"] or rows else 1

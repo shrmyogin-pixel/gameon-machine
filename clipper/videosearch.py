@@ -233,9 +233,11 @@ def youtube_sources(topic: str, kind: str, exclude: str = "", official: set | No
             for e in ranked]
 
 
-def download_youtube(url: str, folder: Path) -> Path | None:
-    """The video stream only (no audio), 720p-1080p, into `folder`. None when it cannot be had without signing in."""
-    options = {"format": "bv*[height<=1080][height>=720][vcodec^=avc1]/bv*[height<=1080][height>=720][vcodec^=vp9]",
+def download_youtube(url: str, folder: Path, any_site: bool = False) -> Path | None:
+    """The video stream only (no audio), 720p-1080p, into `folder`. None when it cannot be had without signing in.
+    `any_site` = another site (Dailymotion): its streams do not use the codecs named below."""
+    options = {"format": ("bv*[height<=1080][height>=480]/bv*[height<=1080]" if any_site else
+                          "bv*[height<=1080][height>=720][vcodec^=avc1]/bv*[height<=1080][height>=720][vcodec^=vp9]"),
                "outtmpl": str(folder / "source_%(id)s.%(ext)s"), "max_filesize": YT_MAX_BYTES, "retries": 2}
     try:
         with _ydl(options) as ydl:
@@ -245,6 +247,94 @@ def download_youtube(url: str, folder: Path) -> Path | None:
     except Exception as exc:
         log.info("video search: could not download %s (%s: %s)", url, type(exc).__name__, str(exc)[:120])
         return None
+
+
+DAILYMOTION = "https://api.dailymotion.com/videos?"
+ARCHIVE = "https://archive.org/"
+FREE_LICENSE = re.compile(r"publicdomain|creativecommons\.org/(?:licenses/(?:by|by-sa)/|publicdomain)", re.I)
+
+
+# what a non-studio upload may be: a trailer-sized promo, never a film, a recording or a "free download"
+PROMO_TITLE = re.compile(r"\bofficial\b.{0,40}\b(?:trailer|teaser|tv spot|featurette|clip)\b|"
+                         r"\b(?:trailer|teaser|tv spot|featurette|clip)\b.{0,40}\bofficial\b", re.I)
+NOT_A_PROMO = re.compile(r"full (?:movie|film)|\bcam(?:rip)?\b|\bhdts?\b|\bhdrip\b|\bdvdrip\b|download|free|watch online|"
+                         r"\bpart \d\b|\bepisode\b|\bs\d+e\d+\b|reaction|review|explained|breakdown|recap|"
+                         r"fan[- ]?(?:made|cut)|parody|\bmod\b|gameplay", re.I)
+OPEN_MAX_S = 300                      # a trailer, not a film
+OPEN_CLIPS_MAX = 4                    # clips per Short that come from accounts other than the studio's
+
+
+def dailymotion_sources(topic: str, kind: str, studios: set, unwanted=None, timeout: float = 20.0,
+                        open_accounts: bool = False, accounts: set | None = None) -> list[dict]:
+    """Videos on Dailymotion: a studio's OWN account always; with `open_accounts` also the listed `accounts` (channel_key
+    values of established film outlets; verified ones when no list is given), but only
+    a trailer-sized promo titled "official" (never a film, a recording or a download), at most one video per account
+    and studios first. [] on failure."""
+    hits: dict[str, dict] = {}
+    for query in queries(topic, kind)[:2]:
+        try:
+            found = _json(DAILYMOTION + urllib.parse.urlencode({
+                "search": query, "limit": 25, "sort": "relevance",
+                "fields": "id,title,duration,owner.screenname,owner.verified,url,private,explicit"}), timeout)
+        except Exception as exc:
+            log.info("video search: dailymotion failed for %r (%s: %s)", query, type(exc).__name__, str(exc)[:100])
+            continue
+        for v in found.get("list") or []:
+            owner, title = str(v.get("owner.screenname") or ""), str(v.get("title") or "")
+            studio = channel_key(owner) in studios
+            if not (v.get("id") and not v.get("private") and not v.get("explicit")
+                    and YT_MIN_S <= (v.get("duration") or 0) <= (YT_MAX_S if studio else OPEN_MAX_S)
+                    and title_matches(topic, title, "" if not studio else owner)
+                    and not YT_UNWANTED.search(title) and not (unwanted and unwanted(title))):
+                continue
+            listed = channel_key(owner) in accounts if accounts else v.get("owner.verified") is True
+            if not studio and not (open_accounts and listed and PROMO_TITLE.search(title)
+                                   and not NOT_A_PROMO.search(title)):
+                continue                                      # verified organisations only, and an OFFICIAL promo title
+            hits.setdefault(v["id"], {**v, "studio": studio})
+    ranked = sorted(hits.values(), key=lambda v: not v["studio"])
+    out, owners = [], set()
+    for v in ranked:
+        owner = " ".join(str(v["owner.screenname"]).split())
+        if owner.lower() in owners:                           # different accounts, not one account's whole catalogue
+            continue
+        owners.add(owner.lower())
+        credit = (f"Video: {owner} (Dailymotion) {v['url']}" if v["studio"] else
+                  f"Video: {topic} promo as posted by {owner} (Dailymotion) {v['url']}; the footage belongs to its studio")
+        out.append({"url": v["url"], "source": "dailymotion", "studio": v["studio"], "credit": credit})
+    return out[:YT_DOWNLOADS + (2 if open_accounts else 0)]
+
+
+def archive_sources(topic: str, year: str, timeout: float = 25.0) -> list[dict]:
+    """Internet Archive films that carry a public-domain or Creative Commons (BY / BY-SA) licence AND the film's year.
+    Only old films have any, so a modern title finds nothing. [] on failure."""
+    if not str(year).isdigit():
+        return []
+    try:
+        phrase = " ".join(re.findall(r"[A-Za-z0-9']+", topic))
+        found = _json(ARCHIVE + "advancedsearch.php?" + urllib.parse.urlencode({
+            "q": f'title:("{phrase}") AND mediatype:movies AND licenseurl:(*)', "fl[]": ["identifier", "title", "year", "licenseurl"],
+            "rows": 8, "output": "json"}, doseq=True), timeout)
+        out = []
+        for doc in (found.get("response") or {}).get("docs", []):
+            licence = str(doc.get("licenseurl") or "")
+            doc_year = str(doc.get("year") or "")
+            if (not FREE_LICENSE.search(licence) or not doc_year.isdigit() or abs(int(doc_year) - int(year)) > 1
+                    or not title_matches(topic, str(doc.get("title") or ""))):
+                continue
+            meta = _json(f"{ARCHIVE}metadata/{doc['identifier']}", timeout)
+            files = [f for f in meta.get("files", []) if str(f.get("name", "")).lower().endswith(".mp4")
+                     and 0 < int(f.get("size") or 0) <= 300_000_000]
+            if files:
+                best = max(files, key=lambda f: int(f.get("size") or 0))
+                out.append({"url": f"{ARCHIVE}download/{doc['identifier']}/{urllib.parse.quote(best['name'])}",
+                            "source": "archive",
+                            "credit": f"Video: {doc.get('title')} ({doc_year}), Internet Archive, "
+                                      f"{licence}, {ARCHIVE}details/{doc['identifier']}"})
+        return out[:2]
+    except Exception as exc:
+        log.info("video search: archive failed for %r (%s: %s)", topic, type(exc).__name__, str(exc)[:100])
+        return []
 
 
 def steam_app(topic: str, timeout: float) -> tuple[int, str, dict] | None:
@@ -295,7 +385,7 @@ def steam_sources(topic: str, timeout: float) -> list[dict]:
         return []
 
 
-def commons_sources(topic: str, timeout: float) -> list[dict]:
+def commons_sources(topic: str, timeout: float, year: str = "") -> list[dict]:
     params = {"action": "query", "format": "json", "generator": "search", "gsrnamespace": "6", "gsrlimit": "10",
               "gsrsearch": f"{topic} filetype:video", "prop": "videoinfo", "viprop": "url|size|extmetadata"}
     try:
@@ -309,6 +399,8 @@ def commons_sources(topic: str, timeout: float) -> list[dict]:
             if not title_matches(topic, page.get("title", "")) or not _allowed(url):
                 continue
             meta = info.get("extmetadata") or {}
+            if year and year not in f"{page.get('title', '')} {(meta.get('ImageDescription') or {}).get('value', '')}":
+                continue                                      # a film's title alone could be any other video
 
             def field(key: str, fallback: str) -> str:
                 value = re.sub(r"<[^>]+>", "", html.unescape(str((meta.get(key) or {}).get("value", ""))))
@@ -415,8 +507,8 @@ def clips_from(cfg, video: dict, folder: Path, want: int, first_n: int, seen: li
     try:
         if video["source"] == "own":
             local = Path(video["url"])
-        elif video["source"] == "youtube":
-            local = download_youtube(video["url"], folder)
+        elif video["source"] in ("youtube", "dailymotion"):
+            local = download_youtube(video["url"], folder, any_site=video["source"] != "youtube")
             if local is None:
                 return []
         src = str(local) if local else video["url"]
@@ -441,7 +533,8 @@ def clips_from(cfg, video: dict, folder: Path, want: int, first_n: int, seen: li
                 dest = folder / f"news_video_{first_n + len(out)}.mp4"
                 trial.replace(dest)
                 out.append({"file": dest, "url": None if video["source"] == "own" else video["url"],
-                            "source": video["source"], "credit": video["credit"]})
+                            "source": video["source"], "credit": video["credit"],
+                            "third_party": video.get("studio", True) is False})
             else:
                 trial.unlink(missing_ok=True)
         return out
@@ -455,7 +548,8 @@ def clips_from(cfg, video: dict, folder: Path, want: int, first_n: int, seen: li
 
 def fetch_clips(cfg, subjects: list[str], folder: Path, own_root: Path, need: int = 5, timeout: float = 15.0,
                 kind: str = "", exclude: str = "", youtube: bool = True, seen: list | None = None,
-                official: list | None = None, unwanted=None, confirm=None) -> list[dict]:
+                official: list | None = None, unwanted=None, confirm=None, year: str = "",
+                open_accounts: bool = False, accounts: list | None = None) -> list[dict]:
     """Up to `need` clips for the first of `subjects` that has footage. A generic subject ("Steam", "PlayStation") is
     not searched: it would match anything. `exclude` is a URL whose video must not be used; `seen` is footage recent
     Shorts showed (see window_prints), which is skipped.
@@ -476,15 +570,26 @@ def fetch_clips(cfg, subjects: list[str], folder: Path, own_root: Path, need: in
                                                            official_names(cfg, topic, timeout)}
                                                            if official_only or movie else {}),
                                            **({"unwanted": unwanted} if unwanted else {}))[:downloads] if youtube else [],
+                   lambda: dailymotion_sources(topic, kind, studios, unwanted, open_accounts=open_accounts,
+                                       accounts={channel_key(a) for a in accounts or []})[:downloads + 2]
+                   if movie and youtube else [],
+                   lambda: archive_sources(topic, year, timeout) if movie else [],
+                   lambda: commons_sources(topic, timeout, year) if movie and year else [],
                    lambda: [] if movie else steam_sources(topic, timeout),
                    lambda: [] if official_only or movie else commons_sources(topic, timeout)]
         for find in sources:
             for video in find():
                 if len(kept) >= need:
                     return kept
-                if confirm and video["source"] == "youtube" and not confirm(video):
+                third = sum(bool(c.get("third_party")) for c in kept)
+                if video.get("studio", True) is False and third >= OPEN_CLIPS_MAX:
+                    continue                                  # other accounts' footage stays a minority of the Short
+                if confirm and video["source"] in ("youtube", "dailymotion") and not confirm(video):
                     continue
-                kept += clips_from(cfg, video, folder, min(PER_VIDEO, need - len(kept)), len(kept) + 1,
+                kept += clips_from(cfg, video, folder,
+                                   min(PER_VIDEO if video.get("studio", True) else 2, need - len(kept),
+                                       OPEN_CLIPS_MAX - third if video.get("studio", True) is False else PER_VIDEO),
+                                   len(kept) + 1,
                                    **({"seen": seen} if seen else {}))
         if kept:
             return kept

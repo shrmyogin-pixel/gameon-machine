@@ -80,16 +80,16 @@ class MovieBat(unittest.TestCase):
         self.assertEqual(self.priority["movie-batch"], 0x4000)                  # BELOW_NORMAL_PRIORITY_CLASS
 
     def test_counts(self):
-        for args, want in ((["9"], "9"), (["10"], "10"), (["all"], "10"), (["FULL"], "10"), (["5"], "5")):
+        for args, want in ((["9"], "9"), (["10"], "10"), (["25"], "25"), (["30"], "30"), (["all"], "19"), (["FULL"], "19"), (["5"], "5")):
             self.assertEqual(self.run_bat(*args), 0, args)
             self.assertEqual(self.option("movie-tts", "--count"), want, args)
             self.assertNotIn(args[0], self.calls[1][self.calls[1].index("--hook-bank") + 2:], args)
         for name in ("movie9.bat", "movie10.bat"):
             self.assertEqual(self.run_bat(name=name), 0)
-            self.assertEqual(self.option("movie-batch", "--count"), "10")
+            self.assertEqual(self.option("movie-batch", "--count"), "19")
 
     def test_bad_counts_run_nothing(self):
-        for bad in ("0", "11", "100", "abc"):
+        for bad in ("0", "31", "100", "abc"):
             self.assertEqual(self.run_bat(bad), 2, bad)
             self.assertEqual(self.calls, [])
 
@@ -138,14 +138,19 @@ class Lineup(unittest.TestCase):
     def setUp(self):
         self.wl = movie.load_watchlist()
 
-    def test_ten_distinct_buckets_one_each(self):
-        names = [b["name"] for b in movie.plan_slots(self.wl["buckets"], 10)]
+    def test_every_bucket_once_before_any_twice(self):
+        n = len(movie.BUCKET_NAMES)
+        names = [b["name"] for b in movie.plan_slots(self.wl["buckets"], n)]
         self.assertEqual(names, list(movie.BUCKET_NAMES))
         self.assertEqual(len(movie.plan_slots(self.wl["buckets"], 3)), 3)
-        self.assertEqual(len(movie.plan_slots(self.wl["buckets"], 50)), 10)
+        more = [b["name"] for b in movie.plan_slots(self.wl["buckets"], n + 2)]
+        self.assertEqual(more[n:], list(movie.BUCKET_NAMES[:2]))
+        self.assertEqual(len(movie.plan_slots(self.wl["buckets"], 50)), movie.MAX_COUNT)
 
     def test_bucket_filter(self):
-        self.assertEqual([b["name"] for b in movie.plan_slots(self.wl["buckets"], 3, ["ending_explained"])], ["ending_explained"])
+        self.assertEqual([b["name"] for b in movie.plan_slots(self.wl["buckets"], 1, ["ending_explained"])], ["ending_explained"])
+        self.assertEqual([b["name"] for b in movie.plan_slots(self.wl["buckets"], 3, ["showdown", "post_credits"])],
+                         ["showdown", "post_credits", "showdown"])
         with self.assertRaises(movie.MovieError):
             movie.plan_slots(self.wl["buckets"], 3, ["nope"])
 
@@ -281,16 +286,24 @@ class Framing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src, dst = Path(tmp) / "a.jpg", Path(tmp) / "b.jpg"
             cv2.imwrite(str(src), self.picture(1300))
-            out = cv2.imread(str(movie_frame.prep_still(src, dst)))
+            with mock.patch.object(movie_frame, "full_bleed_fits", return_value=True):    # people surely fit: cropped
+                out = cv2.imread(str(movie_frame.prep_still(src, dst)))
             self.assertEqual(out.shape[:2], (2880, 1620))
             self.assertGreater(out[:, 400:1200].std(), 25)                # the subject is in the middle of the frame
+            out = cv2.imread(str(movie_frame.prep_still(src, dst)))      # no sure crop: the whole picture is shown
+            self.assertEqual(out.shape[:2], (2880, 1620))
+            self.assertGreater(out[850:1200, 1330:1500].std(), 25)        # the subject at the far right is still there
 
     def test_clip_filter_is_full_frame_and_passes_the_pod_check(self):
-        with mock.patch.object(movie_frame, "video_frames", return_value=[self.picture(600)]):
+        with mock.patch.object(movie_frame, "video_frames", return_value=[self.picture(600)]),              mock.patch.object(movie_frame, "full_bleed_fits", return_value=True):
             graph = movie_frame.clip_filter(Path("news_video_1.mp4"))
         self.assertIn("scale=1080:1920", graph)
         self.assertNotIn("boxblur", graph)
         self.assertNotIn("pad=", graph)
+        with mock.patch.object(movie_frame, "video_frames", return_value=[self.picture(600)]):
+            whole = movie_frame.clip_filter(Path("news_video_1.mp4"))      # no face found: shown whole, never cut
+        self.assertIn("scale=1080:-2", whole)
+        self.assertNotIn(":\\", whole)                                   # no local path for the Pod to rewrite
 
     def test_title_cards_are_recognised(self):
         import cv2
@@ -691,7 +704,14 @@ class Duplicates(unittest.TestCase):
         self.assertEqual(movie.duplicate_of(row(5), ["Hexed"], "box_office_news", [], days=3), "")
         self.assertEqual(movie.duplicate_of(row(1), ["Hexed"], "box_office_news", []), "")
         self.assertEqual(movie.duplicate_of(row(1, "announcements_roundup"), ["Hexed"], "easter_eggs", [], days=3), "")
-        self.assertEqual(movie.load_watchlist()["settings"]["film_repeat_days"], 3)
+        self.assertEqual(movie.load_watchlist()["settings"]["film_repeat_days"], 0)
+
+    def test_a_film_returns_with_a_new_article_but_not_the_same_one(self):
+        past = [{"film": "Hexed", "angle": "talk_of_town", "url": "https://variety.com/a", "hook": "Why Hexed has everyone talking"}]
+        self.assertEqual(movie.duplicate_of(past, ["Hexed"], "talk_of_town", ["https://deadline.com/b"]), "")
+        self.assertIn("source", movie.duplicate_of(past, ["Hexed"], "talk_of_town", ["https://variety.com/a"]))
+        self.assertIn("Why Hexed has everyone talking", movie.earlier_note(past, ["Hexed"]))
+        self.assertEqual(movie.earlier_note(past, ["Other"]), "")
 
     def test_history_survives_the_clip_being_deleted(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -323,7 +323,7 @@ def set_wikimedia_contact(contact: str) -> None:
 
 def is_wikimedia(url: str) -> bool:
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
-    return any(host == d or host.endswith("." + d) for d in ("wikimedia.org", "wikipedia.org"))
+    return any(host == d or host.endswith("." + d) for d in ("wikimedia.org", "wikipedia.org", "wikidata.org"))
 
 
 def wikimedia_agent() -> str:

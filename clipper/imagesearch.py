@@ -158,8 +158,11 @@ def search_commons(query: str, limit: int = 10, timeout: float = 15.0) -> list[d
 # ------------------------------------------------------------------ the whole hunt
 def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, known_hashes: list,
                        start_n: int, timeout: float = 15.0, suffixes: tuple | None = None,
-                       max_downloads: int = MAX_DOWNLOADS, unwanted=None, accept=None) -> list[dict]:
+                       max_downloads: int = MAX_DOWNLOADS, unwanted=None, accept=None, extra=None,
+                       web: bool = True) -> list[dict]:
     """Up to `need` validated, distinct, topic-matched pictures saved as folder/news_image_<start_n..>.jpg.
+    `extra(query)` = more hits for a query, same shape as search_ddgs; a hit with a `credit` keeps it and is never cached.
+    `web=False` = no general web image search: Wikimedia Commons (every query) and `extra` only.
 
     -> [{'file', 'url', 'source': 'cache' | 'ddgs' | 'commons', 'width', 'height'}]. Never raises."""
     kept: list[dict] = []
@@ -229,13 +232,15 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
                 if not info or (accept and not accept(probe)):
                     return False
                 try:
-                    shutil.copyfile(probe, cache / (hashlib.sha1(url.encode()).hexdigest()[:12] + ".jpg"))
+                    if not hit.get("credit"):                        # a photo that needs its credit never loses it
+                        shutil.copyfile(probe, cache / (hashlib.sha1(url.encode()).hexdigest()[:12] + ".jpg"))
                 except OSError:
                     pass                                             # the cache is a bonus
                 final = dest()
                 probe.replace(final)
                 hashes.append(info.pop("hash"))
-                kept.append({"file": final, "url": url, "source": hit["source"], **info})
+                kept.append({"file": final, "url": url, "source": hit["source"], **info,
+                             **({"credit": hit["credit"]} if hit.get("credit") else {})})
                 return True
             except Exception as exc:
                 log.info("image search: %s failed (%s: %s)", url[:100], type(exc).__name__, str(exc)[:80])
@@ -249,8 +254,8 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
                 break
             query = f"{topic} {suffix}"
             from_query = 0
-            commons = search_commons(query, timeout=timeout) if suffix in COMMONS_SUFFIXES else []
-            for hit in search_ddgs(query) + commons:
+            commons = search_commons(query, timeout=timeout) if (suffix in COMMONS_SUFFIXES or not web) else []
+            for hit in (search_ddgs(query) if web else []) + commons + (extra(query) if extra else []):
                 if full():
                     break
                 if from_query >= PER_QUERY:

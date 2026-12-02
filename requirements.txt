@@ -8,3 +8,4 @@ beautifulsoup4>=4.12
 lxml>=5
 ddgs>=9
 pillow>=10
+trafilatura>=2.0

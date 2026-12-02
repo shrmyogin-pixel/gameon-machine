@@ -123,10 +123,30 @@ These are fixed. Change one only when the user explicitly asks for that change; 
 
 ## Movie mode (`movie.bat`, `movie10.bat`)
 Movie Shorts only; every gaming rule above is unchanged.
-- `movie.bat` = 3 Shorts, `movie.bat 10` / `all` / `full` = 10 (also `movie10.bat`, `movie9.bat`), `movie.bat N` (1-10), `--bucket NAME`, `--dry-run`.
+- `movie.bat` = 3 Shorts, `movie.bat all` / `full` = 18, one per bucket (also `movie10.bat`, `movie9.bat`), `movie.bat N` (1-30), `--bucket NAME`, `--dry-run`.
   Order: doctor, `movie-tts` (every voiceover), `movie-batch` (renders, below-normal, one at a time), `movie-qa`.
-- Ten buckets, one Short each per batch (`config/movie_watchlist.json`): announcements_roundup, critic_consensus,
-  audience_split, micro_essay, global_cinema, aged_audit, easter_eggs, ending_explained, box_office_news, cinema_experiments (pill `ON-SET EXPERIMENTS`).
+- comic_vs_screen (user's request): a superhero film against its comics; only differences the source states, a
+  verdict only as the source reports it; film footage only, no comic panels. `pairs` in the watchlist gives each film its
+  comic storyline article, so both plots are sources and both are credited.
+- Nineteen buckets (`config/movie_watchlist.json`, `movie.BUCKET_NAMES`): talk_of_town, hype_watch, showdown,
+  post_credits, director_signature, actor_spotlight, true_story, fan_theories (the "talk of the town" buckets), then
+  announcements_roundup, critic_consensus, audience_split, micro_essay, global_cinema, aged_audit, easter_eggs,
+  ending_explained, box_office_news, cinema_experiments (pill `ON-SET EXPERIMENTS`), comic_vs_screen (pill `COMIC VS FILM`).
+- A batch takes every bucket once before any twice, cycling up to the count. A bucket with nothing left today is dropped
+  for the run and the next bucket fills its place; a slot that renders nothing is refilled from another bucket
+  (`movie_batch.refill`). Review decides the order: buckets whose Shorts were kept go first, rejected or failing ones
+  later, new ones get a small bonus (`movie_learn.py`, summary in `data/movie_playbook.md`); each bucket's kept and
+  rejected hooks reach the writer as data. `--bucket` keeps the given order.
+- talk_of_town / hype_watch / actor_spotlight / fan_theories need a big franchise, star or director in the row
+  (`settings.talk_entities`); a story several outlets run ranks higher (`movie_trends.coverage`). showdown (3-5 actors in
+  one role), director_signature and true_story have their own article lists (`"evergreen"`), moved up when the subject is
+  in today's headlines. Fan theories are told as theories and never name a user.
+- showdown follows the script (`movie_batch.follow_script`, the user's request): the writer names one actor per film
+  and says each name; every cut shows the film of the actor being talked about at that moment. Whenever an actor's
+  name is said, that cut shows a photo of them - a different one each time, none shown in the last 48 h (reused only
+  when the actor would otherwise get none) - then their film. A photo never starts more than 1 s before the name is said. Photos come only from the actor's own Wikimedia Commons category (Wikidata P373) or their Wikipedia lead photo,
+  only when the article describes an actor (never a namesake); every one is credited on the `Sources & Credits:` line.
+  Wikimedia requests are paced and stop at the first 429. Red-carpet or agency photos from web search stay refused.
 - cinema_experiments: one documented on-set experiment (real reaction, actor preparation, or practical illusion) the
   source itself describes (`movie.EXPERIMENTS`); never injury, real distress, mistreatment or animal harm, and risky
   preparation is never praised. Released films only. It is the one bucket with its own film list (`"evergreen"`),
@@ -151,23 +171,41 @@ Movie Shorts only; every gaming rule above is unchanged.
 - Similar channels (`competitor_intel.py`, `settings.competitors`): public titles and view counts only, saved to
   `data/competitor_benchmarks.json`; competitor activity adds at most 1 to buzz (still capped); only counts, never
   their titles, reach the writer. `python -m clipper competitors` lists candidates with ai and pre scores.
-- No film twice in a batch or within `film_repeat_days` (3), any angle; vague tease hooks are refused.
+- A trending film may come back at once with different content (user's request; `film_repeat_days` 0). Never the same
+  topic: the writer is given earlier hooks about the film (`movie.earlier_note`). Never the same scene: clips and
+  stills shown in the last `scene_repeat_days` (14) are left out. Vague tease hooks are refused.
 - A film with too few clean pictures is passed over for 24 h and the batch writes, voices and renders the next
   candidate, 3 films per slot at most (never in place of a `--film` chosen by hand, never for the roundup).
-- Framing (`movie_frame.py`): full-bleed 9:16, no bars, face or action in the upper middle, slow pan / zoom. Title
-  cards, tall posters, interviews and featurettes are rejected. Captions and pill do not move.
+- Framing (`movie_frame.py`): full-bleed 9:16 (face in the upper middle, slow pan / zoom) ONLY when faces are found
+  in most frames and all of them fit inside the crop (`full_bleed_fits`). Otherwise (masks, helmets, profiles, two-shots,
+  wide action, no face) the whole picture is shown at full width, centred at y about 690, over a darkened blur of itself
+  (`wide_filter`, `wide_still`): never half a character (the user's request). No letterbox bars. Title cards, tall
+  posters, interviews and featurettes are rejected. Captions and pill do not move.
 - Films come from the trend radar (`movie_trends.py`): Wikipedia page views, Netflix Top 10, US box office, trade
-  feeds, trailer view counts. No social networks. `catalog_fallback` is false: nothing trending = slot skipped.
+  and fan-outlet feeds, trailer view counts. No social networks (Reddit now needs a sign-in, so it is not read). `catalog_fallback` is false: nothing trending = slot skipped.
 - Scores: AI = the writer's 0-10; pre-score = velocity 3 + recency 2.5 + buzz 2.5 + hook 2.
-- Never repeat film + bucket, source article or hook (`movie.duplicate_of`; history table in the database). Only
+- Never repeat a source article or hook, or film + bucket without a new article (`movie.duplicate_of`; history table). Only
   `--film X --remake` overrides, by hand.
 - Layout: hook title only while it is spoken (2-4 s), bottom edge y=1385 with no captions under it; captions y=1290; `Source:` bottom-left y=1448; CinemaSpark badge
   top-left; hard cuts; no black frames. Movie clips never take a gaming posting slot by themselves.
 - Hooks: 5-9 words, casual-fan curiosity, twist or reaction in the first 2 s; encyclopedia openings are refused (`movie.DRY`).
 - Footage: official studio / distributor channels in the movie watchlist, or own recordings in `assets/movies/`. A
   channel merely named like the film never counts. A film sharing its title ("X (2026 film)") needs pictures that
-  name its year, studio or people.
-- Facts only from RSS articles or English Wikipedia (credited, CC BY-SA). Source check before voiceover.
+  name its year, studio or people. More footage (user's request, `movie_sources.py`, `movie_media.py`,
+  `videosearch.py`): Dailymotion, studio accounts first, then (`dailymotion_any_account`, the user's choice) other
+  accounts, ONLY those listed in `dailymotion_accounts` (established film outlets), titled "official" trailer / teaser /
+  clip / TV spot under 5 min (never a film, recording or download), one video per account, at most 2 clips each and 4 per
+  Short, flagged for review in QA, credited "as posted by" with the studio owning the footage; Internet Archive films with a public-domain / CC BY / CC BY-SA
+  licence AND the film's year; Commons clips naming the year. Never IMDb or fan edits.
+- Stills (user's request): `web_image_search` is false, so NO general web image search, no news-article pictures and
+  no old web cache (`image_cache/movies_free*`): only Wikimedia Commons, TMDB, Flickr CC and frames of the clips.
+  Set it true to bring the web search back.
+- Extra pictures, only with a key in `.env` (never printed): `TMDB_API_KEY` (trending + film stills; the TMDB notice goes in
+  the description), `FLICKR_API_KEY` (CC BY / BY-SA / CC0 / PD-mark photos, each with its own credit, never cached
+  without it). Stills still go through the frame check.
+- Facts only from RSS articles (news feeds, press wires, Disney press), English Wikipedia (credited, CC BY-SA 4.0),
+  Wikidata (CC0) and, for comic_vs_screen, the Marvel / DC Database (Fandom, CC BY-SA 3.0, credited). Article text is
+  read with trafilatura. Source check before voiceover.
   critic_consensus needs 10-20 critics named in the source (`min_critics`); audience_split needs a critics' aggregate
   and an audience measure. A slot that cannot meet its rule is skipped, never padded.
 - Each slot follows its own pattern from `data/hook_bank.json` (movie patterns are appended, nothing else is changed);
