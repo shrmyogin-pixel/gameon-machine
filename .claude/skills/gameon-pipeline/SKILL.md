@@ -225,7 +225,7 @@ Movie Shorts only; every gaming rule above is unchanged.
   `captions.ass`), a dark opening or dark run, a face under the hook title or a caption, and a fixed third-party logo in a
   free corner (top right, bottom right). Wrong-topic pictures are not judged from pixels (no big models on this 8 GB PC):
   that stays with `screen()` and the human look at the contact sheet.
-- Routing order, each step with a safe local fallback: local cache (`data/image_cache`, `movie_work`) -> TMDB + Wikidata
+- Routing order (declared in `clipper/movie_route.py`, logged at the start of every batch), each step with a safe local fallback: local cache (`data/image_cache`, `movie_work`) -> TMDB + Wikidata
   (CC0) entity checks -> web pictures / footage -> RunPod only for the voice clone and the NVENC render (`EU-RO-1`, network
   volume `kvrb8z9iat` mounted at `/workspace`, files under `/workspace/movie-voice`) -> this PC (QSV, edge-tts). Nothing
   heavy runs here: no browser UI and no local model beyond OpenCV's Haar cascade.

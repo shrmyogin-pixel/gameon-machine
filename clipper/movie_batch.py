@@ -15,7 +15,7 @@ from pathlib import Path
 
 import re
 
-from . import db, hookbank, movie, movie_beats, movie_cta, movie_frame, movie_media, movie_qa, movie_vet, qa
+from . import db, hookbank, movie, movie_beats, movie_cta, movie_frame, movie_media, movie_qa, movie_route, movie_vet, qa
 from .config import PROJECT_ROOT, Config, expand_path
 from .movie import MAX_SECONDS, Draft, MovieError, NoFootage
 
@@ -700,6 +700,7 @@ def run_batch(cfg: Config, count: int, only: list[str] | None = None, dry_run: b
     if dry_run:
         return result
     seconds = min(float(max_seconds), MAX_SECONDS)
+    log.info("movie: routes: %s", movie_route.summary(cfg))
     lost: list[str] = []                                   # slots that rendered nothing, to be refilled below
     for item in items:                                     # a bucket may hold several slots in a long batch
         bucket = item.name.split("-", 3)[-1]

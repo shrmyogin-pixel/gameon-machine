@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from clipper import movie, movie_beats, movie_qa
+from clipper import movie, movie_beats, movie_qa, movie_route
 from clipper.config import PROJECT_ROOT, load_config
 
 WORDS = [(0.1 + i * 0.5, 0.5 + i * 0.5, w) for i, w in enumerate(
@@ -80,6 +80,18 @@ class Frames(unittest.TestCase):
 
     def test_a_dark_opening_is_found(self):
         self.assertTrue(any("opening frame" in n for n in self.check(logo=False, dark_start=True)))
+
+
+class Routes(unittest.TestCase):
+    def test_routes_follow_keys_and_settings_without_touching_the_network(self):
+        cfg = load_config()
+        none = {r["name"]: r for r in movie_route.plan(cfg, have=lambda k: None)}
+        self.assertTrue(none["cache"]["on"] and none["web"]["on"])
+        for name in ("tmdb+wikidata", "runpod-voice", "runpod-render"):
+            self.assertFalse(none[name]["on"], name)
+        every = {r["name"]: r for r in movie_route.plan(cfg, have=lambda k: "x")}
+        self.assertTrue(every["tmdb+wikidata"]["on"])
+        self.assertIn("edge-tts", movie_route.summary(cfg, have=lambda k: None))
 
 
 class Constraints(unittest.TestCase):
