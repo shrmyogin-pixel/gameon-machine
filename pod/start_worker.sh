@@ -19,6 +19,9 @@ if [ "${1:-}" != "--no-voice" ]; then
         # a failed install still leaves rendering available; the PC then speaks with edge-tts
         "$PYTHON" -m pip install chatterbox-tts || echo "chatterbox-tts did not install: rendering only"
     fi
+    # The image's own torchvision is built for another torch than the one chatterbox pins (2.6.0); with the mismatch
+    # `import torchvision` fails ("operator torchvision::nms does not exist") and chatterbox cannot load. Match it.
+    "$PYTHON" -c "import torchvision" >/dev/null 2>&1 || "$PYTHON" -m pip install "torchvision==0.21.0" || true
 fi
 
 exec "$PYTHON" "$ROOT/voice_worker.py"
