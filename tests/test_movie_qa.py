@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from clipper import movie, movie_beats, movie_qa, movie_route
+from clipper import movie, movie_beats, movie_qa, movie_route, pacing, render
 from clipper.config import PROJECT_ROOT, load_config
 
 WORDS = [(0.1 + i * 0.5, 0.5 + i * 0.5, w) for i, w in enumerate(
@@ -50,6 +50,55 @@ class Captions(unittest.TestCase):
     def test_hook_still_up_at_the_first_caption(self):
         late = self.ASS.format(hook="0:00:03.60", second="0:00:03.50")
         self.assertTrue(any("hook title" in n for n in movie_qa.caption_problems(late)))
+
+
+class Pacing(unittest.TestCase):
+    WORDS = [[0.0, 0.4, "Hello"], [1.0, 1.4, "there."], [2.2, 2.6, "Next"], [3.0, 3.3, "one"]]
+
+    def test_movie_pauses_are_capped_tighter_and_news_is_unchanged(self):
+        self.assertEqual(pacing.plan_trim(self.WORDS), [(1.55, 2.05)])               # news: only pauses over 0.7 s
+        cuts = pacing.plan_trim(self.WORDS, **pacing.MOVIE_GAP)
+        kept = [round(b - a, 2) for (a, b) in [(0.4, 1.0), (1.4, 2.2)]]
+        left = [round(g - (b - a), 2) for g, (a, b) in zip(kept, cuts)]
+        self.assertEqual(left, [0.24, 0.36])                                         # within a sentence / after one
+        self.assertTrue(all(a >= 0.4 and b <= 2.2 for a, b in cuts))                  # never inside speech
+
+    def test_a_pause_that_is_already_short_is_left_alone(self):
+        tight = [[0.0, 0.4, "a"], [0.6, 1.0, "b"], [1.3, 1.6, "c"]]
+        self.assertEqual(pacing.plan_trim(tight, **pacing.MOVIE_GAP), [])
+
+
+class CaptionChunks(unittest.TestCase):
+    RUN = [(i * 0.3, i * 0.3 + 0.25, w) for i, w in enumerate(
+        "Mark Zuckerberg says he wore the same grey shirt in the film.".split())]
+
+    def lines(self, tidy):
+        return [" ".join(w[2] for w in line) for line in render._split_run(self.RUN, 3, tidy)]
+
+    def test_tidy_lines_do_not_end_on_filler_words_or_split_names(self):
+        tidy = self.lines(True)
+        self.assertEqual(" ".join(tidy), " ".join(w[2] for w in self.RUN))             # every word, in order
+        self.assertTrue(all(len(line.split()) <= 3 for line in tidy))
+        for line in tidy[:-1]:
+            self.assertNotIn(line.split()[-1].lower(), render.GLUE_WORDS, line)
+        self.assertTrue(any("Mark Zuckerberg" in line for line in tidy))
+        self.assertTrue(any(line.split()[-1].lower() in render.GLUE_WORDS for line in self.lines(False)[:-1]))
+
+    def test_other_modes_keep_their_old_even_split(self):
+        self.assertEqual([len(line.split()) for line in self.lines(False)], [3, 3, 3, 3])
+
+    def test_the_qa_notes_captions_that_end_on_filler_words(self):
+        ass = "".join(f"Dialogue: 1,0:00:0{i}.00,0:00:0{i}.90,Cap,,0,0,0,,{{\\an5\\pos(540,1290)}}{t}\n"
+                      for i, t in enumerate(["HE WENT TO THE", "SHE ATE WITH", "THEY SAW A", "IT IS THE"]))
+        self.assertTrue(any("filler word" in n for n in movie_qa.caption_problems(ass)))
+
+    def test_captions_stay_inside_the_safe_zone(self):
+        from clipper.news_render import MOVIE_CAPTION_Y
+        from clipper import movie_cta
+        size = render.caption_fonts("en")["cap_size"]
+        for y in (MOVIE_CAPTION_Y, movie_cta.CAPTION_Y_ABOVE):
+            self.assertLessEqual(y + size * render.CAP_LINE_H * 1.1, render.SAFE_BOTTOM)
+            self.assertGreaterEqual(y - size * render.CAP_LINE_H, 190)               # below the Shorts top bar
 
 
 def synthetic(path: Path, logo: bool, dark_start: bool = False, seconds: int = 3) -> None:

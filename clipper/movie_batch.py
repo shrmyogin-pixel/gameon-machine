@@ -726,7 +726,7 @@ def picture_problems(cfg: Config, clip: Path) -> list[str]:
         return []
     with _slot(cfg):
         _, out = _ffmpeg_out(cfg, ["-i", clip, "-an", "-vf",
-                                   "crop=iw:ih*0.2:0:ih*0.3,blackdetect=d=0.1:pix_th=0.08,freezedetect=n=-60dB:d=3",
+                                   "crop=iw:ih*0.2:0:ih*0.3,blackdetect=d=0.1:pix_th=0.08,freezedetect=n=-60dB:d=2",
                                    "-f", "null", "-"], timeout=300)
     return [*(f"black picture at {float(x):.1f}s" for x in re.findall(r"black_start:([\d.]+)", out)),
             *(f"frozen picture at {float(x):.1f}s" for x in re.findall(r"freeze_start: ([\d.]+)", out)),

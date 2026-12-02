@@ -214,7 +214,7 @@ class LengthAndCuts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch("clipper.news.synthesize", return_value="v"), \
                 mock.patch("clipper.worker.probe_duration", return_value=60.0), \
                 mock.patch("clipper.news.get_words", return_value=([[0, 1, "a"]], "estimated")), \
-                mock.patch("clipper.pacing.tighten", side_effect=lambda c, m, w, d: (w, d, 0.0)):
+                mock.patch("clipper.pacing.tighten", side_effect=lambda c, m, w, d, **kw: (w, d, 0.0)):
             with self.assertRaisesRegex(movie.MovieError, "under 58"):
                 movie.make_voice(cfg, "script", Path(tmp), Path(tmp) / "none.wav", 58)
 

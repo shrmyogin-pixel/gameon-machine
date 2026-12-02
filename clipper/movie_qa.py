@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import movie_frame
 from .news_render import MOVIE_CAPTION_Y, MOVIE_HOOK_BOTTOM
+from .render import GLUE_WORDS
 
 log = logging.getLogger("clipper")
 
@@ -30,6 +31,7 @@ HOOK_BAND = 300                     # px the opening title reaches up from MOVIE
 # Corners nothing of ours uses (our badge is top left, the source line bottom left, the pill in the middle). Left-over
 # patches: x0, x1, y0, y1.
 FREE_CORNERS = {"top right": (780, 1080, 90, 330), "bottom right": (780, 1080, 1480, 1760)}
+GLUE_LINES_MAX = 2                  # captions ending on a filler word (the, of, with ...) tolerated per Short
 STATIC_SHARE, STATIC_FRAMES = 0.01, 0.85    # a corner is a logo when 1 % of its pixels are an edge in 85 % of the frames
 
 
@@ -38,8 +40,21 @@ def _seconds(stamp: str) -> float:
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
+def _lines_of(ass_text: str) -> list[str]:
+    """The distinct caption lines in order (every word of a line has its own event showing the whole line)."""
+    out: list[str] = []
+    for line in ass_text.splitlines():
+        parts = line.split(",", 9)
+        if line.startswith("Dialogue:") and len(parts) == 10 and parts[3] == "Cap":
+            text = re.sub(r"\{[^}]*\}", "", parts[9]).strip()
+            if text and (not out or out[-1] != text):
+                out.append(text)
+    return out
+
+
 def caption_problems(ass_text: str) -> list[str]:
-    """Ghosted / doubled captions and a hook title that is still up when the first caption appears."""
+    """Ghosted / doubled captions, a hook title that is still up when the first caption appears, and caption lines that end on a filler
+    word (they read as cut off)."""
     rows = []
     for line in ass_text.splitlines():
         if not line.startswith("Dialogue:"):
@@ -58,6 +73,10 @@ def caption_problems(ass_text: str) -> list[str]:
         if a[2] - b[1] > OVERLAP and abs(a[3] - b[3]) < SAME_POS:
             notes.append(f"two captions overlap at {b[1]:.1f}s (ghosted text)")
             break
+    lines = _lines_of(ass_text)
+    glue = [t for t in lines if re.sub(r"[^\w']", "", t.split()[-1]).lower() in GLUE_WORDS]
+    if len(glue) > GLUE_LINES_MAX:
+        notes.append(f"{len(glue)} captions end on a filler word (e.g. '{glue[0]}'): they read as cut off")
     hooks = [r for r in rows if r[0] == "Hook"]
     if hooks and caps and hooks[0][2] - caps[0][1] > OVERLAP:
         notes.append(f"the hook title is still on screen when the first caption starts at {caps[0][1]:.1f}s")

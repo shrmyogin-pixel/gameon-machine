@@ -225,6 +225,14 @@ Movie Shorts only; every gaming rule above is unchanged.
   `captions.ass`), a dark opening or dark run, a face under the hook title or a caption, and a fixed third-party logo in a
   free corner (top right, bottom right). Wrong-topic pictures are not judged from pixels (no big models on this 8 GB PC):
   that stays with `screen()` and the human look at the contact sheet.
+- Voice pacing (`pacing.MOVIE_GAP`, movie only; news keeps 0.7 s -> 0.3 s): a pause over 0.45 s is cut to 0.24 s, and to
+  0.36 s after a sentence end; cuts land only in gaps between words, never inside speech, and never below ~0.18 s.
+- Caption lines for movie Shorts (`render._tidy_sizes`, 2-3 words): a line never ends on a filler word (the, of, with ...),
+  never splits a name (two capitalised words in a row), and a lone word is a last resort. Other modes keep the even split.
+  `movie_qa` warns when more than 2 captions still end on a filler word.
+- Shorts playbook numbers the rules above are tested against: a new visual every ~3 s (cuts 2.5-4 s), the hook inside the
+  first 1-3 s, completion and loop/replay matter most (a clean loop and no spoken outro), 15-60 s with peaks near 13 s and
+  60 s. Frozen or dead stretches: `freezedetect` flags a still middle of 2 s or more.
 - Routing order (declared in `clipper/movie_route.py`, logged at the start of every batch), each step with a safe local fallback: local cache (`data/image_cache`, `movie_work`) -> TMDB + Wikidata
   (CC0) entity checks -> web pictures / footage -> RunPod only for the voice clone and the NVENC render (`EU-RO-1`, network
   volume `kvrb8z9iat` mounted at `/workspace`, files under `/workspace/movie-voice`) -> this PC (QSV, edge-tts). Nothing

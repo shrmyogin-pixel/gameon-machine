@@ -257,15 +257,55 @@ def _balanced_chunks(n: int, per: int) -> list[int]:
     return [base + (1 if i < extra else 0) for i in range(k)]
 
 
-def _split_run(run: list, per: int) -> list[list]:
+GLUE_WORDS = frozenset("a an the of to in on at for with and or but that than as by from into over is was are were be "
+                       "his her their its this these those my our your".split())
+
+
+def _glue(word: str) -> bool:
+    return re.sub(r"[^\w']", "", word).lower() in GLUE_WORDS
+
+
+def _capital(word: str) -> bool:
+    plain = re.sub(r"[^\w]", "", word)
+    return len(plain) > 1 and plain[0].isupper() and not plain.isupper() or len(plain) > 3 and plain.isupper()
+
+
+def _tidy_sizes(run: list, per: int) -> list[int]:
+    """Line sizes for a run of words that avoid what reads badly (idea from claude-shorts-skills' captions rules): a line
+    never ends on a filler word (the, of, with ...), never splits a name (two capitalised words in a row), and a lone word
+    is a last resort. The cheapest split wins; ties go to the more even one. A run that is one line or less stays as is."""
+    n = len(run)
+    if n <= 1:
+        return [n] if n else []
+    texts = [str(item[2]) for item in run]
+    best: list = [None] * (n + 1)                 # best[i] = (cost, sizes) for the first i words
+    best[0] = (0.0, [])
+    for i in range(1, n + 1):
+        for size in range(1, min(per, i) + 1):
+            before = best[i - size]
+            if before is None:
+                continue
+            cost = before[0] + (3.0 if size == 1 else 0.0) + (0.1 * abs(size - 2.5))
+            last = texts[i - 1]
+            if i < n and _glue(last):
+                cost += 5.0
+            if i < n and _capital(last) and _capital(texts[i]):
+                cost += 4.0
+            if best[i] is None or cost < best[i][0] - 1e-9:
+                best[i] = (cost, before[1] + [size])
+    return best[n][1]
+
+
+def _split_run(run: list, per: int, tidy: bool = False) -> list[list]:
     out, i = [], 0
-    for size in (_balanced_chunks(len(run), per) if run else []):
+    sizes = _tidy_sizes(run, per) if tidy else _balanced_chunks(len(run), per) if run else []
+    for size in sizes:
         out.append(run[i:i + size])
         i += size
     return out
 
 
-def word_lines(words: list, start: float, end: float, per: int = 3) -> list[list[tuple[float, float, str]]]:
+def word_lines(words: list, start: float, end: float, per: int = 3, tidy: bool = False) -> list[list[tuple[float, float, str]]]:
     """Caption lines of 2-3 (sometimes 1) words from word timestamps [[from_s, to_s, word], ...], times relative to
     `start`. A line never runs across a sentence end. Profanity is masked. Each word keeps its own start / end."""
     inside = [(a - start, b - start, mask(str(w)).strip()) for a, b, w in words
@@ -274,9 +314,9 @@ def word_lines(words: list, start: float, end: float, per: int = 3) -> list[list
     for item in inside:
         run.append(item)
         if SENTENCE_END.search(item[2]):
-            lines += _split_run(run, per)
+            lines += _split_run(run, per, tidy)
             run = []
-    lines += _split_run(run, per)
+    lines += _split_run(run, per, tidy)
     return lines
 
 
@@ -296,7 +336,7 @@ def pop_caption_events(words: list, start: float, end: float, lang: str = "en", 
             last = max(a, last + 0.08)
             forward.append((last, max(b, last), w))
         words = forward
-    lines = word_lines(words, start, end, per)
+    lines = word_lines(words, start, end, per, tidy=solid)         # movie Shorts also keep names and filler words together
     events = []
     for li, line in enumerate(lines):
         texts = [_ass_text(w.upper()) for _, _, w in line]

@@ -1101,7 +1101,7 @@ def make_voice(cfg: Config, script: str, folder: Path, voice_ref: Path, max_seco
     """-> (word timings, seconds, voice used). Writes folder/voiceover.wav. Raises MovieError."""
     from .news import NewsError, get_words, synthesize
     from .news_render import TAIL_SECONDS
-    from .pacing import tighten
+    from .pacing import MOVIE_GAP, tighten
     from .worker import _ffmpeg, probe_duration
     mp3, wav = folder / "voice_take.mp3", folder / "voiceover.wav"
     text_file = folder / "script.txt"
@@ -1139,7 +1139,7 @@ def make_voice(cfg: Config, script: str, folder: Path, voice_ref: Path, max_seco
         words, _how = get_words(cfg, mp3, script, dur)
     except NewsError as exc:
         raise MovieError(str(exc))
-    words, dur, _saved = tighten(cfg, mp3, words, dur)
+    words, dur, _saved = tighten(cfg, mp3, words, dur, **MOVIE_GAP)
     if dur > limit:
         raise MovieError(f"voiceover is {dur:.1f}s; the Short must stay under {max_seconds:g}s")
     _ffmpeg(cfg, ["-i", mp3, "-vn", "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", wav], timeout=120)
