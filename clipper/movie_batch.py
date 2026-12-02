@@ -810,8 +810,14 @@ def run_qa(cfg: Config, latest: int, frames: bool = False) -> list[tuple[str, li
         if not folder.is_dir():
             continue                                              # already rejected / uploaded in the dashboard
         problems = check_short(cfg, folder)
-        if frames and (folder / "clip.mp4").is_file():
-            log.info("movie: contact sheet: %s", contact_sheet(cfg, folder))
+        if (frames or problems) and (folder / "clip.mp4").is_file():      # a flagged Short always gets its sheet
+            try:
+                sheet = contact_sheet(cfg, folder)
+                log.info("movie: contact sheet: %s", sheet)
+                if problems:
+                    problems.append(f"look at the contact sheet: {sheet}")
+            except Exception:
+                log.exception("movie: could not make the contact sheet (ignored)")
         try:
             db.set_qa(cfg.database, folder.name, problems)
         except Exception:
