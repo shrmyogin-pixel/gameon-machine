@@ -1,5 +1,6 @@
 """The RunPod helper with rclone mocked: nothing is uploaded and no Pod is touched."""
 import json
+from datetime import datetime, timedelta, timezone
 import runpy
 import tempfile
 import time
@@ -30,8 +31,10 @@ class Helper(unittest.TestCase):
     def fake(self, listing="done\nvoice.wav\n"):
         def run(args, v, timeout=300):
             self.calls.append([str(a) for a in args])
+            if args[0] == "lsjson" and str(args[1]).endswith("heartbeat.json"):
+                return json.dumps([{"ModTime": datetime.now(timezone.utc).isoformat()}])
             if args[0] == "cat" and str(args[1]).endswith("heartbeat.json"):
-                return json.dumps({"at": time.time(), "voice": True, "nvenc": True})
+                return json.dumps({"voice": True, "nvenc": True})
             return listing if args[0] == "lsf" else ""
         return mock.patch.object(rp, "rclone", run)
 
@@ -84,7 +87,8 @@ class NoPod(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_without_a_fresh_heartbeat_nothing_is_uploaded_or_waited_for(self):
-        for answer in ("", json.dumps({"at": time.time() - 999, "voice": True, "nvenc": True})):
+        old = (datetime.now(timezone.utc) - timedelta(seconds=999)).isoformat()
+        for answer in ("", json.dumps([{"ModTime": old}])):
             calls = []
 
             def run(args, v, timeout=300):
@@ -97,7 +101,7 @@ class NoPod(unittest.TestCase):
                     rp.render(None, [], "h264_qsv", Path(tmp) / "a.ass", 40.0, Path(tmp) / "o.mp4")
                 with self.assertRaisesRegex(rp.RunpodError, "no Pod worker"):
                     rp.clone(Path(tmp) / "v.wav", Path(tmp) / "s.txt", Path(tmp) / "o.wav")
-            self.assertEqual(calls, ["cat", "cat"])
+            self.assertEqual(calls, ["lsjson", "lsjson"])
 
     def test_the_pod_is_opt_in_in_code_and_switched_on_in_config(self):
         from clipper import movie
@@ -116,10 +120,10 @@ class NoPod(unittest.TestCase):
 
 class Billing(unittest.TestCase):
     def test_running_pods_are_named(self):
-        lines = rp.pod_lines([{"id": "p1", "name": "gpu", "status": "RUNNING", "cost": 0.4}, {"id": "p2", "status": "EXITED"}])
+        lines = rp.pod_lines([{"id": "p1", "name": "gpu", "desiredStatus": "RUNNING", "costPerHr": 0.4}, {"id": "p2", "desiredStatus": "EXITED"}])
         self.assertIn("1 RUNNING AND BILLING", lines[0])
         self.assertIn("$0.4/hr", lines[1])
-        self.assertIn("none running", rp.pod_lines([{"status": "EXITED"}])[0])
+        self.assertIn("none running", rp.pod_lines([{"desiredStatus": "EXITED"}])[0])
 
 
 class Bundle(unittest.TestCase):

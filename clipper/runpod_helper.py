@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import PROJECT_ROOT, get_env_key
@@ -33,7 +34,7 @@ from .proc import BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW
 
 log = logging.getLogger("clipper")
 
-API = "https://api.runpod.io/v2"
+API = "https://api.runpod.io/v2"          # checked against the live API: /pods and /network-volumes answer 200
 NAMES = ("RUNPOD_API_KEY", "RUNPOD_S3_ACCESS_KEY", "RUNPOD_S3_SECRET_KEY", "RUNPOD_VOLUME_ID", "RUNPOD_DATACENTER")
 STORAGE = NAMES[1:]
 ROOT = "movie-voice"                     # the only folder on the volume this helper touches
@@ -104,10 +105,20 @@ def remote(v: dict, *parts: str) -> str:
 def worker_status(v: dict) -> dict | None:
     """The worker's heartbeat when it is fresh, else None (no Pod, no worker, or storage unreachable). Quick."""
     try:
-        beat = json.loads(rclone(["cat", remote(v, "heartbeat.json"), *QUICK], v, timeout=45))
-        return beat if abs(time.time() - float(beat["at"])) < BEAT_FRESH else None
-    except (RunpodError, ValueError, KeyError, TypeError):
+        # Age from the storage server's modification time, not the Pod's own clock, which need not match this PC's.
+        listing = json.loads(rclone(["lsjson", remote(v, "heartbeat.json"), *QUICK], v, timeout=45))
+        stamp = datetime.fromisoformat(listing[0]["ModTime"].replace("Z", "+00:00"))
+        if abs((datetime.now(timezone.utc) - stamp).total_seconds()) >= BEAT_FRESH:
+            return None
+        return json.loads(rclone(["cat", remote(v, "heartbeat.json"), *QUICK], v, timeout=45))
+    except (RunpodError, ValueError, KeyError, TypeError, IndexError):
         return None
+
+
+def _as_list(data, key: str) -> list[dict]:
+    """The API answers an object; a bare list is accepted too."""
+    data = data.get(key) if isinstance(data, dict) else data
+    return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
 
 
 def api_volumes(key: str, timeout: float = 20) -> list[dict]:
@@ -116,7 +127,7 @@ def api_volumes(key: str, timeout: float = 20) -> list[dict]:
                                                                     "User-Agent": "gameon-clipper/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read()).get("networkVolumes") or []
+            return _as_list(json.loads(resp.read()), "networkVolumes")
     except urllib.error.HTTPError as exc:
         raise RunpodError(f"RunPod API answered HTTP {exc.code}" + (" (check the key and its scopes)" if exc.code in (401, 403) else ""))
     except (OSError, ValueError) as exc:
@@ -128,7 +139,7 @@ def api_pods(key: str, timeout: float = 20) -> list[dict]:
     req = urllib.request.Request(f"{API}/pods", headers={"Authorization": f"Bearer {key}", "User-Agent": "gameon-clipper/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read()).get("pods") or []
+            return _as_list(json.loads(resp.read()), "pods")
     except urllib.error.HTTPError as exc:
         raise RunpodError(f"RunPod API answered HTTP {exc.code}")
     except (OSError, ValueError, AttributeError) as exc:
@@ -136,16 +147,17 @@ def api_pods(key: str, timeout: float = 20) -> list[dict]:
 
 
 def pod_lines(pods: list[dict]) -> list[str]:
-    running = [p for p in pods if p.get("status") in ("RUNNING", "STARTING", "PROVISIONING")]
+    running = [p for p in pods if (p.get("desiredStatus") or p.get("status")) in ("RUNNING", "STARTING", "PROVISIONING")]
     if not running:
         return [f"Pods: none running ({len(pods)} stopped or ended). The network volume still bills while it exists."]
     return [f"Pods: {len(running)} RUNNING AND BILLING - stop in the console when you are done:"] + [
-        f"  {p.get('id')}  {p.get('name')}  {p.get('status')}" + (f"  ${p['cost']}/hr" if p.get("cost") else "")
+        f"  {p.get('id')}  {p.get('name')}  {p.get('desiredStatus') or p.get('status')}"
+        + (f"  ${p.get('costPerHr') or p.get('cost')}/hr" if p.get("costPerHr") or p.get("cost") else "")
         for p in running]
 
 
 def check() -> int:
-    """Print what is set up. 0 only when the API key and the volume storage both answered."""
+    """Print what is set up. 0 when the volume storage answered; the API listings are extra information only."""
     ok = True
     print(f"rclone: {find_rclone() or 'NOT INSTALLED'}")
     for name in NAMES:
@@ -154,10 +166,9 @@ def check() -> int:
         volumes = api_volumes(values(("RUNPOD_API_KEY",))["RUNPOD_API_KEY"])
         print(f"RunPod API: connected, {len(volumes)} network volume(s)")
         for vol in volumes:
-            print(f"  {vol.get('id')}  {vol.get('name')}  {vol.get('size')} GB  {vol.get('dataCenter')}")
+            print(f"  {vol.get('id')}  {vol.get('name')}  {vol.get('size')} GB  {vol.get('dataCenterId') or vol.get('dataCenter')}")
     except RunpodError as exc:
-        ok = False
-        print(f"RunPod API: NOT VERIFIED: {exc}")
+        print(f"RunPod API: not read ({exc}); it only lists volumes and Pods, rendering does not need it")
     try:
         print("\n".join(pod_lines(api_pods(values(("RUNPOD_API_KEY",))["RUNPOD_API_KEY"]))))
     except RunpodError as exc:
@@ -269,7 +280,8 @@ def check_output(cfg, clip: Path, total: float) -> None:
     if not (re.search(r"Video: h264\b.*\b1080x1920\b", info) and re.search(r"Audio:", info)
             and re.search(r"Video: .*\byuv420p", info)):
         raise RunpodError("the Pod's file is not a 1080x1920 H.264 video with sound")
-    if not (abs(seconds - total) < 1.0 and seconds < 58.0):
+    from .movie import MAX_SECONDS
+    if not (abs(seconds - total) < 1.0 and seconds < MAX_SECONDS):
         raise RunpodError(f"the Pod's file is {seconds:.1f}s, expected {total:.1f}s")
 
 

@@ -318,6 +318,9 @@ class WikimediaBusy(ValueError):
 
 def set_wikimedia_contact(contact: str) -> None:
     """A website or e-mail address Wikimedia can reach you at ([news] wikimedia_contact); '' for none."""
+    if not contact:                                         # keep a personal address out of the tracked config.toml
+        from .config import get_env_key
+        contact = get_env_key("WIKIMEDIA_CONTACT") or ""
     _wikimedia["contact"] = re.sub(r"[^\x20-\x7e]|[()]", "", contact or "").strip()
 
 

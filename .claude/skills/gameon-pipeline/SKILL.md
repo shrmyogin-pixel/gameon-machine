@@ -123,7 +123,7 @@ These are fixed. Change one only when the user explicitly asks for that change; 
 
 ## Movie mode (`movie.bat`, `movie10.bat`)
 Movie Shorts only; every gaming rule above is unchanged.
-- `movie.bat` = 3 Shorts, `movie.bat all` / `full` = 18, one per bucket (also `movie10.bat`, `movie9.bat`), `movie.bat N` (1-30), `--bucket NAME`, `--dry-run`.
+- `movie.bat` = 3 Shorts, `movie.bat all` / `full` = 19, one per bucket (also `movie10.bat`, `movie9.bat`), `movie.bat N` (1-30), `--bucket NAME`, `--dry-run`.
   Order: doctor, `movie-tts` (every voiceover), `movie-batch` (renders, below-normal, one at a time), `movie-qa`.
 - comic_vs_screen (user's request): a superhero film against its comics; only differences the source states, a
   verdict only as the source reports it; film footage only, no comic panels. `pairs` in the watchlist gives each film its
@@ -218,6 +218,17 @@ Movie Shorts only; every gaming rule above is unchanged.
   The helper never creates, starts or stops a Pod.
 - Mature footage (gore / sexual content) is tagged on the dashboard, not skipped. No promo, deals or affiliate links.
   `autopost = false`.
+- Beat pacing (`clipper/movie_beats.py`, notes only): voice starts by 0.6 s, the opening cut holds at most 4 s, every cut
+  1-4.6 s and most land on a spoken phrase end, no spoken outro (the Follow & Subscribe pill is silent, in the last 6 s),
+  and at most 0.25 s of quiet after the last word so the end runs straight back into the start.
+- Frame QA (`clipper/movie_qa.py`, part of the movie QA check; notes only): ghosted / overlapping captions (from
+  `captions.ass`), a dark opening or dark run, a face under the hook title or a caption, and a fixed third-party logo in a
+  free corner (top right, bottom right). Wrong-topic pictures are not judged from pixels (no big models on this 8 GB PC):
+  that stays with `screen()` and the human look at the contact sheet.
+- Routing order, each step with a safe local fallback: local cache (`data/image_cache`, `movie_work`) -> TMDB + Wikidata
+  (CC0) entity checks -> web pictures / footage -> RunPod only for the voice clone and the NVENC render (`EU-RO-1`, network
+  volume `kvrb8z9iat` mounted at `/workspace`, files under `/workspace/movie-voice`) -> this PC (QSV, edge-tts). Nothing
+  heavy runs here: no browser UI and no local model beyond OpenCV's Haar cascade.
 
 ## Before committing
 ```

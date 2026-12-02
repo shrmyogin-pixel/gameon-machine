@@ -28,6 +28,7 @@ BEAT_SECONDS = 15
 CHUNK_CHARS = 280            # long text is cut off by the model, so it is spoken a few sentences at a time
 PAUSE_SECONDS = 0.18
 RENDER_TIMEOUT = 900
+NO_AUDIO_NEEDED = (".png", ".jpg", ".jpeg", ".webp", ".wav", ".mp3", ".m4a", ".ogg", ".flac")      # every other input needs -an
 SIZE, MAX_SECONDS = "1080x1920", 58.0       # the size of stills (s=) and of clips (scale=)
 
 
@@ -63,7 +64,7 @@ def check_manifest(manifest: dict, job: Path) -> list[str]:
         raise ValueError("args must be a list of strings")
     for i, a in enumerate(args):
         if a == "-i":
-            if args[i + 1].lower().endswith(".mp4") and (i == 0 or args[i - 1] != "-an"):
+            if not args[i + 1].lower().endswith(NO_AUDIO_NEEDED) and (i == 0 or args[i - 1] != "-an"):
                 raise ValueError("a video input must be muted with -an")
             source = (job / args[i + 1]).resolve()
             if job.resolve() not in source.parents or not source.is_file():
@@ -71,6 +72,9 @@ def check_manifest(manifest: dict, job: Path) -> list[str]:
     graph = args[args.index("-filter_complex") + 1]
     if re.search(r"\ba?movie=", graph):
         raise ValueError("the filter graph may not open files")
+    for ref in re.findall(r"\b(?:filename|fontsdir)=([^:,;\[\]]+)", graph):
+        if ref.strip("'\"") not in ("captions.ass", "fonts"):
+            raise ValueError(f"the filter graph may only read captions.ass and fonts, not {ref}")
     if args[args.index("-c:v") + 1] != "h264_nvenc":
         raise ValueError("only h264_nvenc renders here")
     if not 0 < float(args[args.index("-t") + 1]) < MAX_SECONDS or not re.search(r"\bs=1080x1920\b|\bscale=1080:1920\b", graph):

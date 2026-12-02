@@ -15,7 +15,7 @@ from pathlib import Path
 
 import re
 
-from . import db, hookbank, movie, movie_cta, movie_frame, movie_media, movie_vet, qa
+from . import db, hookbank, movie, movie_beats, movie_cta, movie_frame, movie_media, movie_qa, movie_vet, qa
 from .config import PROJECT_ROOT, Config, expand_path
 from .movie import MAX_SECONDS, Draft, MovieError, NoFootage
 
@@ -543,7 +543,7 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
             info["remote_render"] = runpod_helper.render
         render = render_news_video(cfg, folder, info, words, dur)
         render.update(mode=mode, clips=len(shown_clips), stills=len(shown_stills), source_audio="stripped",
-                      third_party_clips=sum(bool(c.get("third_party")) for c in shown_clips),
+                      third_party_clips=sum(bool(c.get("third_party")) for c in shown_clips), hook_seconds=info["hook_seconds"],
                       visuals_checked=checked, visuals_refused=refused)
 
         # a frame taken from a clip still needs that clip's credit
@@ -587,9 +587,11 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
         db.set_clip_status(cfg.database, folder.name, "rendered")
         db.set_mature_flag(cfg.database, folder.name, draft.mature)        # a warning tag; never skips the story
         third = render["third_party_clips"]
-        qa.record(cfg, folder, analysis["description_full"],
-                  [f"{third} clip(s) come from other accounts' uploads (Dailymotion), not a studio channel: "
-                   "check the footage and watch for a copyright claim"] if third else None)
+        notes = movie_beats.check_beats(words, info["cut_seconds"], total, float(info["cta"]["from"]))
+        if third:
+            notes.append(f"{third} clip(s) come from other accounts' uploads (Dailymotion), not a studio channel: "
+                         "check the footage and watch for a copyright claim")
+        qa.record(cfg, folder, analysis["description_full"], notes or None)
         _bookkeeping(cfg, folder, draft, shown_clips, shown_stills)
         return folder
     except Exception as exc:
@@ -772,6 +774,7 @@ def check_short(cfg: Config, folder: Path) -> list[str]:
         return ["analysis.json is missing or unreadable"]
     problems = qa.check(cfg, folder / "clip.mp4", analysis.get("description_full", ""))
     problems += picture_problems(cfg, folder / "clip.mp4")
+    problems += movie_qa.problems(folder, analysis)
     try:
         seconds = probe_duration(cfg, folder / "clip.mp4")
         if seconds >= MAX_SECONDS:
