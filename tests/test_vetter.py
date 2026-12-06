@@ -16,6 +16,7 @@ def cfg_with(vetter=None):
     cfg = load_config()
     # the live config.toml may pick another reviewer: a test states the one it means, "claude" unless told otherwise
     cfg.raw.setdefault("ai", {})["vetter"] = vetter or "claude"
+    cfg.raw["llm"] = {}                      # and the built-in chains: the live [llm] vet chain is Claude only for now
     return cfg
 
 
