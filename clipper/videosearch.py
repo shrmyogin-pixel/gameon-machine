@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import shutil
+import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -235,9 +236,15 @@ def youtube_sources(topic: str, kind: str, exclude: str = "", official: set | No
             for e in ranked]
 
 
+SIGN_IN = re.compile(r"sign in|bageb|log ?in|private video|members[- ]only|video unavailable", re.I)
+_refused: set[str] = set()            # videos that need a sign-in (age gate, private, members): never tried twice per run
+
+
 def download_youtube(url: str, folder: Path, any_site: bool = False) -> Path | None:
     """The video stream only (no audio), 720p-1080p, into `folder`. None when it cannot be had without signing in.
     `any_site` = another site (Dailymotion): its streams do not use the codecs named below."""
+    if url in _refused:
+        return None
     options = {"format": ("bv*[height<=1080][height>=480]/bv*[height<=1080]" if any_site else
                           "bv*[height<=1080][height>=720][vcodec^=avc1]/bv*[height<=1080][height>=720][vcodec^=vp9]"),
                "outtmpl": str(folder / "source_%(id)s.%(ext)s"), "max_filesize": YT_MAX_BYTES, "retries": 2}
@@ -247,6 +254,8 @@ def download_youtube(url: str, folder: Path, any_site: bool = False) -> Path | N
         path = Path(info["requested_downloads"][0]["filepath"])
         return path if path.is_file() else None
     except Exception as exc:
+        if SIGN_IN.search(str(exc)):
+            _refused.add(url)                                  # no sign-in is ever used: the next source is tried at once
         log.info("video search: could not download %s (%s: %s)", url, type(exc).__name__, str(exc)[:120])
         return None
 
@@ -581,6 +590,9 @@ def _prefetch(pool, folder: Path, videos: list[dict], confirm) -> None:
             video["_download"] = pool.submit(download_youtube, video["url"], folder, video["source"] != "youtube")
 
 
+SOURCE_NAMES = ("own", "youtube", "dailymotion", "archive", "commons (dated)", "steam", "commons")
+
+
 def _fetch_clips(cfg, pool, subjects, folder, own_root, need, timeout, kind, exclude, youtube, seen, official, unwanted,
                  confirm, year, open_accounts, accounts) -> list[dict]:
     downloads = YT_DOWNLOADS + (3 if seen else 0)          # some sources may have nothing new left
@@ -603,8 +615,11 @@ def _fetch_clips(cfg, pool, subjects, folder, own_root, need, timeout, kind, exc
                    lambda: commons_sources(topic, timeout, year) if movie and year else [],
                    lambda: [] if movie else steam_sources(topic, timeout),
                    lambda: [] if official_only or movie else commons_sources(topic, timeout)]
-        for find in sources:
+        for label, find in zip(SOURCE_NAMES, sources):
+            began = time.monotonic()
             found = find()
+            if found:
+                log.info("video search: %s gave %d video(s) for %r in %.0f s", label, len(found), topic, time.monotonic() - began)
             _prefetch(pool, folder, found, confirm)
             for video in found:
                 if len(kept) >= need:

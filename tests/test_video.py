@@ -126,5 +126,29 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(videosearch.clips_from(self.cfg, video, folder, 4, 1, seen=seen), [])
 
 
+class SignInRefusalTests(unittest.TestCase):
+    def test_a_video_that_needs_a_sign_in_is_not_tried_twice(self):
+        from pathlib import Path
+        from unittest import mock
+        url = "https://www.youtube.com/watch?v=agegated1"
+        videosearch._refused.discard(url)
+        err = Exception("ERROR: [youtube] agegated1: Sign in to confirm your age. This video may be inappropriate")
+        with mock.patch.object(videosearch, "_ydl", side_effect=err) as ydl:
+            self.assertIsNone(videosearch.download_youtube(url, Path(".")))
+            self.assertIsNone(videosearch.download_youtube(url, Path(".")))
+        self.assertEqual(ydl.call_count, 1)                           # the second call never reached yt-dlp
+        videosearch._refused.discard(url)
+
+    def test_an_ordinary_failure_is_not_remembered(self):
+        from pathlib import Path
+        from unittest import mock
+        url = "https://www.youtube.com/watch?v=flaky1"
+        with mock.patch.object(videosearch, "_ydl", side_effect=Exception("HTTP Error 503")) as ydl:
+            videosearch.download_youtube(url, Path("."))
+            videosearch.download_youtube(url, Path("."))
+        self.assertEqual(ydl.call_count, 2)
+        self.assertNotIn(url, videosearch._refused)
+
+
 if __name__ == "__main__":
     unittest.main()
