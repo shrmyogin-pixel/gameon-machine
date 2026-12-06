@@ -1092,6 +1092,58 @@ def note_no_footage(cfg: Config, film: str) -> None:
 
 
 WRITERS = ("claude", "nemotron", "auto")
+SKIP_MIN_WORDS = 4             # a skip reason shorter than this ("no", "why") is a junk reply, not a judgement of the source
+SKIP_MEMORY_HOURS = 24         # a source the writer refused is not sent to a writer again for this long ([movie] skip_memory_hours)
+
+
+def usable_reply(text: str) -> bool:
+    """A JSON object that is not a junk skip: the router tries the next model for a one-word "skip", where a source
+    that really does not fit has a reason of several words. A real reason is accepted at once (no extra call)."""
+    from .nemotron import has_json_object
+    if not has_json_object(text):
+        return False
+    try:
+        data = json.loads(text[text.find("{"):text.rfind("}") + 1])
+    except ValueError:
+        return False
+    skip = data.get("skip")
+    return not skip or len(str(skip).split()) >= SKIP_MIN_WORDS
+
+
+def _skip_path(cfg: Config) -> Path:
+    return work_dir(cfg) / "skipped_sources.json"
+
+
+def skip_key(bucket: str, link: str) -> str:
+    return f"{bucket}|{clean_link(link)}"
+
+
+def recently_skipped(cfg: Config, bucket: str, link: str, now: datetime | None = None) -> bool:
+    """True when a writer already refused this very source for this bucket within the memory window."""
+    hours = float(settings(cfg).get("skip_memory_hours", SKIP_MEMORY_HOURS))
+    if hours <= 0:
+        return False
+    now = now or datetime.now(timezone.utc)
+    at = _read_json(_skip_path(cfg), {}).get(skip_key(bucket, link))
+    try:
+        return bool(at) and now - datetime.fromisoformat(at) < timedelta(hours=hours)
+    except ValueError:
+        return False
+
+
+def remember_skip(cfg: Config, bucket: str, link: str, now: datetime | None = None) -> None:
+    """Writes the refusal down (dry runs too: they spend the same tokens). Entries older than the window are dropped."""
+    hours = float(settings(cfg).get("skip_memory_hours", SKIP_MEMORY_HOURS))
+    if hours <= 0 or not link:
+        return
+    now = now or datetime.now(timezone.utc)
+    rows = {k: v for k, v in _read_json(_skip_path(cfg), {}).items()
+            if now - datetime.fromisoformat(v) < timedelta(hours=max(hours, 1))}
+    rows[skip_key(bucket, link)] = now.isoformat()
+    try:
+        write_json(_skip_path(cfg), rows)
+    except OSError:
+        log.warning("movie: could not write the skipped-sources memory (ignored)")
 
 
 def call_writer(cfg: Config, prompt: str, folder: Path, provider: str = "") -> str:
@@ -1104,7 +1156,7 @@ def call_writer(cfg: Config, prompt: str, folder: Path, provider: str = "") -> s
         raise MovieError(f"[ai] writer must be one of {', '.join(WRITERS)}, not '{which}'")
     if which == "auto":
         from . import llm, nemotron
-        return llm.ask(cfg, "writer", prompt, folder, accept=nemotron.has_json_object, first=provider)
+        return llm.ask(cfg, "writer", prompt, folder, accept=usable_reply, first=provider)
     if which == "nemotron":
         from .nemotron import call_nemotron_writer
         return call_nemotron_writer(cfg, prompt)
@@ -1181,6 +1233,10 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
             log.info("movie: %s: %s: %s", name, first.title[:60], skip)
             last = skip
             continue
+        if not film and not remake and recently_skipped(cfg, name, first.link):
+            last = "the writer already refused this source for this bucket today"
+            log.info("movie: %s: %s: %s (no new call)", name, first.title[:60], last)
+            continue
         tried += 1
         covered = "" if name == "announcements_roundup" else earlier_note(past, about)
         if bucket.get("subject"):                      # a director or role: the writer picks the film, so tell it which are used
@@ -1194,6 +1250,7 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                 draft = validate(cfg, wl, bucket, sources, call_writer(cfg, prompt + note, folder, str(bucket.get("writer_provider") or "")), pattern, openers)
                 if not draft:
                     last = "the writer skipped the source"
+                    remember_skip(cfg, name, first.link)          # not paid for again on the next run
                     break
                 films = draft.films                       # every film it is about: a story's subject may not be first
                 if name != "announcements_roundup":
@@ -1217,6 +1274,7 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                 last = str(exc)
                 log.warning("movie: %s attempt rejected: %s", name, last[:300])
                 if SOURCE_BOUND.search(last):                 # only a missing FACT ends it: a weak hook or a miscount can be redone
+                    remember_skip(cfg, name, first.link)
                     log.info("movie: %s: not asking again, this source cannot satisfy the bucket", name)
                     break
                 note = f"\n\nYour previous reply was rejected: {last}. Reply again with ONLY the JSON object."

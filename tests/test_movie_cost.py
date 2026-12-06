@@ -54,6 +54,7 @@ class CheapGateFirst(unittest.TestCase):
                 mock.patch.object(movie, "without_footage", return_value=set()), \
                 mock.patch.object(movie, "build_prompt", return_value="p"), \
                 mock.patch.object(movie, "work_dir", return_value=Path(".")), \
+                mock.patch.object(movie, "remember_skip"), mock.patch.object(movie, "recently_skipped", return_value=False), \
                 mock.patch("clipper.editor.call_claude", side_effect=lambda *a: calls.append(1) or "{}"), \
                 mock.patch.object(movie, "validate", side_effect=validate_error or movie.MovieError("x")):
             with self.assertRaises(movie.MovieError):

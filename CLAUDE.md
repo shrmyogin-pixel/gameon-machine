@@ -31,6 +31,9 @@ a human reviews at `python -m clipper review` (http://127.0.0.1:8765).
 - **Batch**: 7 Shorts by default, a hard cap even across refills (`movie.bat`, `movie7.bat`); buckets rotate, pointer in
   `data/movie_rotation_state.json` (by name; `--bucket` / `--dry-run` do not move it). Review shows 4-5 Instagram and 4-5
   TikTok hashtags per Short with Copy buttons (`movie_hashtags.py`, stored in `analysis.json`).
+- **Token guards**: a one-word writer skip ("no") is retried on the next model (`usable_reply`); a source the writer refused
+  is remembered 24 h per bucket in `data/movie_work/skipped_sources.json` and not sent again, dry runs included
+  (`[movie] skip_memory_hours`, 0 = off).
 - **Writer budget**: `[movie] writer_attempts` (default 3 sources per slot; critic_consensus / talk_of_town 5), a repeat
   is skipped without re-asking. `film_repeat_days = 0` means no cross-angle ban; same film + same angle is still blocked
   unless the source article is new.
