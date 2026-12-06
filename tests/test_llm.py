@@ -136,7 +136,9 @@ class OfflineGuardTests(unittest.TestCase):
 
     def test_api_timeout_is_short_and_configurable(self):
         cfg = load_config()
-        self.assertEqual(nemotron.api_timeout(cfg), 90)
+        self.assertEqual(nemotron.api_timeout(cfg), 45)                  # config.toml's own value
+        cfg.raw["llm"] = {}
+        self.assertEqual(nemotron.api_timeout(cfg), 90)                  # the built-in default
         cfg.raw["llm"] = {"api_timeout": 30}
         self.assertEqual(nemotron.api_timeout(cfg), 30)
         cfg.raw["llm"] = {"api_timeout": 9999}

@@ -894,6 +894,20 @@ class SourceChecks(unittest.TestCase):
         with self.assertRaisesRegex(movie.MovieError, "already used"):
             movie.validate(cfg, wl, {"name": "micro_essay", "badge": "X"}, [source], reply, {"id": "p"}, ["why does"])
 
+    def test_too_many_tags_or_hashtags_are_trimmed_not_rejected(self):
+        cfg, wl = load_config(), movie.load_watchlist()
+        film = "Mad Max: Fury Road"
+        source = movie.Source(1, "Wikipedia", film, "https://en.wikipedia.org/wiki/x", f"{film} lighting was planned.", None, film)
+        body = " ".join(["The crew planned every light with care and patience."] * 12) + " And that is exactly why..."
+        reply = json.dumps({"films": [film], "hooks": ["Why does Mad Max: Fury Road glow at night?"] * 5,
+                            "hook_pattern": "p", "script_body": body, "headline": "Fury Road lighting",
+                            "title": "Mad Max lighting explained", "description": "Lighting.",
+                            "tags": [f"tag{i}" for i in range(30)], "hashtags": [f"#h{i}" for i in range(14)],
+                            "technique": "lighting", "score": 7})
+        draft = movie.validate(cfg, wl, {"name": "micro_essay", "badge": "FILM CRAFT"}, [source], reply, {"id": "p"}, [])
+        self.assertLessEqual(len(draft.hashtags), 9)                 # 8 of the writer's + the channel's own
+        self.assertLessEqual(len(draft.tags), 17)
+
     def test_the_script_ends_on_a_loop_lead_in_and_never_asks_to_follow(self):
         cfg, wl = load_config(), movie.load_watchlist()
         source = movie.Source(1, "Wikipedia", "Quiet River", "https://en.wikipedia.org/wiki/x", "Quiet River lighting.", None,

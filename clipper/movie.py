@@ -1050,6 +1050,9 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
         return None
     s = settings(cfg)
     name = bucket["name"]
+    for key, most in (("hashtags", 8), ("tags", 15)):          # too many is trimmed, not a reason to throw the script away
+        if isinstance(d.get(key), list) and len(d[key]) > most:
+            d[key] = d[key][:most]
     films = _list(d, "films", 1, 5)
     hooks = _list(d, "hooks", 5, 5)
     body = _text(d, "script_body", 300, 1100)
