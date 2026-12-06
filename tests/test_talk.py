@@ -1,5 +1,6 @@
 """Movie mode, talk-of-the-town buckets: source checks, subjects, news boosts, Reddit scrubbing and the refill loop.
 No network, no Claude."""
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -138,6 +139,9 @@ class FeedSignals(unittest.TestCase):
 class Refill(unittest.TestCase):
     def test_a_bucket_with_nothing_left_is_replaced_by_the_next(self):
         cfg = load_config()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg.data_dir = Path(tmp.name)                    # no rotation pointer: the run starts at the first bucket
         wl = movie.load_watchlist()
         made = []
 
@@ -153,7 +157,7 @@ class Refill(unittest.TestCase):
              mock.patch.object(movie, "history", return_value=[]),              mock.patch.object(movie.movie_learn, "bucket_stats", return_value={}):
             queue = movie.run_tts(cfg, 4, dry_run=True)
         self.assertEqual(len(queue["drafts"]), 4)
-        self.assertEqual(made, ["hype_watch", "showdown", "post_credits", "director_signature"])
+        self.assertEqual(made, ["hype_watch", "showdown", "score_sound", "post_credits"])
         self.assertEqual([f[0] for f in queue["failed"]], ["talk_of_town"])
 
     def test_one_bucket_can_fill_several_slots(self):

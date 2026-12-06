@@ -128,13 +128,22 @@ Movie Shorts only; every gaming rule above is unchanged.
 - comic_vs_screen (user's request): a superhero film against its comics; only differences the source states, a
   verdict only as the source reports it; film footage only, no comic panels. `pairs` in the watchlist gives each film its
   comic storyline article, so both plots are sources and both are credited.
-- Nineteen buckets (`config/movie_watchlist.json`, `movie.BUCKET_NAMES`): talk_of_town, hype_watch, showdown,
-  post_credits, director_signature, actor_spotlight, true_story, fan_theories (the "talk of the town" buckets), then
-  announcements_roundup, critic_consensus, audience_split, micro_essay, global_cinema, aged_audit, easter_eggs,
-  ending_explained, box_office_news, cinema_experiments (pill `ON-SET EXPERIMENTS`), comic_vs_screen (pill `COMIC VS FILM`).
-- A batch takes every bucket once before any twice, cycling up to the count. A bucket with nothing left today is dropped
+- Twenty-four buckets (`config/movie_watchlist.json`, `movie.BUCKET_NAMES`, in rotation order): talk_of_town, hype_watch,
+  showdown, score_sound (`SCORE & SOUND`), post_credits, director_signature, actor_spotlight, alternate_cut
+  (`CUT FROM THE FILM`), true_story, fan_theories, announcements_roundup, casting_what_if (`CASTING WHAT-IF`),
+  critic_consensus, audience_split, micro_essay, production_design (`PROPS & SETS`), global_cinema, aged_audit,
+  cult_comeback (`CULT COMEBACK`), easter_eggs, ending_explained, box_office_news, cinema_experiments (pill
+  `ON-SET EXPERIMENTS`), comic_vs_screen (pill `COMIC VS FILM`). The five newer ones are history buckets (evergreen,
+  not trending) with their own source gates (`movie.GATES`) and script checks (`movie.SCRIPT_ANGLE`).
+- A batch is 7 Shorts by default (`movie.bat`, `movie7.bat`). The buckets rotate: each run takes the next 7 after where
+  the last one stopped (`data/movie_rotation_state.json`, kept by bucket name; `--bucket` and `--dry-run` leave it alone;
+  `[movie] rotation = false` goes back to review-ranked order). Past the end of the list it wraps.
+- Hashtags: each rendered movie Short stores 4-5 Instagram and 4-5 TikTok tags (`analysis.json` `social_hashtags`, built by
+  `movie_hashtags.py` from the film, TMDB / Wikidata people, trend signals and the bucket, always ending `#CinemaSpark`,
+  never `#fyp` and the like). The review page shows each list with a Copy button.
+- Older rule, kept for `all`: every bucket once before any twice, cycling up to the count. A bucket with nothing left today is dropped
   for the run and the next bucket fills its place; a slot that renders nothing is refilled from another bucket
-  (`movie_batch.refill`). Review decides the order: buckets whose Shorts were kept go first, rejected or failing ones
+  (`movie_batch.refill`). With `[movie] rotation = false`, review decides the order: buckets whose Shorts were kept go first, rejected or failing ones
   later, new ones get a small bonus (`movie_learn.py`, summary in `data/movie_playbook.md`); each bucket's kept and
   rejected hooks reach the writer as data. `--bucket` keeps the given order.
 - talk_of_town / hype_watch / actor_spotlight / fan_theories need a big franchise, star or director in the row

@@ -25,9 +25,9 @@ def add_parsers(sub) -> None:
     tts = sub.add_parser("movie-tts", help="movie Shorts stage 1: scripts, source checks and voiceovers (no video)")
     batch = sub.add_parser("movie-batch", help="movie Shorts stage 2: render the queued voiceovers one at a time")
     for p in (tts, batch):
-        p.add_argument("--count", type=count_arg, default=3,
-                       help="Shorts to make (1-30, default 3): every bucket once, then round again; a bucket with "
-                            "nothing left is replaced by the next")
+        p.add_argument("--count", type=count_arg, default=7,
+                       help="Shorts to make (1-30, default 7): the next buckets in rotation (data/movie_rotation_state.json), "
+                            "round again past the last; a bucket with nothing left is replaced by the next")
         p.add_argument("--bucket", action="append", help="only this bucket (repeatable)")
         p.add_argument("--dry-run", action="store_true", help="write nothing but the printed result")
         p.add_argument("--max-seconds", type=float, default=58.0, help="length ceiling; never above 58")

@@ -143,6 +143,15 @@
       ]
     },
     {
+      "name": "score_sound",
+      "badge": "SCORE & SOUND",
+      "evergreen": true,
+      "trending": false,
+      "sections": ["Music", "Score", "Soundtrack", "Sound", "Sound design", "Sound effects", "Composition"],
+      "section_pattern": "music|score|sound|soundtrack|composer",
+      "films": ["Jaws (film)", "Psycho (1960 film)", "Interstellar (film)", "Star Wars (film)", "The Good, the Bad and the Ugly", "Joker (2019 film)", "The Lion King (1994 film)", "A Quiet Place", "Tenet (film)", "Dune (2021 film)", "Jurassic Park (film)", "Back to the Future", "Halloween (1978 film)", "Alien (film)"]
+    },
+    {
       "name": "post_credits",
       "badge": "POST-CREDITS",
       "feeds": [
@@ -229,6 +238,15 @@
       "films": []
     },
     {
+      "name": "alternate_cut",
+      "badge": "CUT FROM THE FILM",
+      "evergreen": true,
+      "trending": false,
+      "sections": ["Deleted scenes", "Alternate ending", "Alternative ending", "Alternate endings", "Cuts", "Editing", "Post-production", "Reshoots", "Theatrical release", "Release", "Home media", "Director's cut", "Versions", "Production", "Ending"],
+      "section_pattern": "cut|deleted|alternat|ending|reshoot|version|edit|test screening",
+      "films": ["I Am Legend (film)", "Apocalypse Now", "Donnie Darko", "First Blood", "Little Shop of Horrors (film)", "Terminator 2: Judgment Day", "Aliens (film)", "Alien 3", "The Abyss", "Kingdom of Heaven (film)", "Return of the Jedi", "Superman II", "Se7en", "Titanic (1997 film)"]
+    },
+    {
       "name": "true_story",
       "badge": "TRUE STORY",
       "evergreen": true,
@@ -303,6 +321,15 @@
       "films": []
     },
     {
+      "name": "casting_what_if",
+      "badge": "CASTING WHAT-IF",
+      "evergreen": true,
+      "trending": false,
+      "sections": ["Casting", "Pre-production", "Development", "Production", "Writing"],
+      "section_pattern": "casting|cast|development|pre-production",
+      "films": ["The Terminator", "Pretty Woman", "Back to the Future", "Titanic (1997 film)", "The Matrix", "Forrest Gump", "Iron Man (2008 film)", "Raiders of the Lost Ark", "The Godfather", "Jurassic Park (film)", "Home Alone", "Die Hard", "Indiana Jones and the Temple of Doom", "Batman (1989 film)"]
+    },
+    {
       "name": "critic_consensus",
       "badge": "CRITICS SAY",
       "sections": ["Critical response", "Critical reception"],
@@ -321,6 +348,15 @@
       "films": ["1917 (2019 film)", "Mad Max: Fury Road", "Whiplash (2014 film)", "Dunkirk (2017 film)", "Blade Runner 2049", "The Zone of Interest (film)", "No Country for Old Men"]
     },
     {
+      "name": "production_design",
+      "badge": "PROPS & SETS",
+      "evergreen": true,
+      "trending": false,
+      "sections": ["Production design", "Design", "Sets", "Set design", "Costumes", "Costume design", "Props", "Filming", "Production", "Art direction", "Special effects", "Visual effects", "Locations", "Principal photography"],
+      "section_pattern": "design|set|prop|costume|build|location|miniature|model|art direction",
+      "films": ["Blade Runner 2049", "The Grand Budapest Hotel", "Dune (2021 film)", "Gladiator (2000 film)", "Black Panther (film)", "Avatar (2009 film)", "Titanic (1997 film)", "Star Wars (film)", "Barbie (film)", "Wonka (film)", "Oppenheimer (film)", "Poor Things (film)", "2001: A Space Odyssey (film)", "Stalker (1979 film)"]
+    },
+    {
       "name": "global_cinema",
       "badge": "WORLD CINEMA",
       "feeds": ["Koimoi", "Bollywood Hungama", "Soompi", "Pinkvilla", "Filmibeat", "Hindustan Times Entertainment", "Anime News Network", "Sundance"],
@@ -333,6 +369,15 @@
       "badge": "LOOKING BACK",
       "sections": ["Development", "Writing", "Casting", "Production", "Box office", "Critical response", "Legacy", "Reassessment"],
       "films": ["Blade Runner", "The Thing (1982 film)", "Back to the Future", "Iron Man (2008 film)", "Fight Club", "Jaws (film)"]
+    },
+    {
+      "name": "cult_comeback",
+      "badge": "CULT COMEBACK",
+      "evergreen": true,
+      "trending": false,
+      "sections": ["Release", "Box office", "Reception", "Critical response", "Legacy", "Home media", "Restoration", "Re-release", "Cult following", "Reassessment", "Retrospective", "Aftermath"],
+      "section_pattern": "cult|legacy|reassess|restor|re-?release|revival|retrospective|home media|festival|rediscover",
+      "films": ["The Big Lebowski", "Office Space", "Event Horizon (film)", "It's a Wonderful Life", "The Rocky Horror Picture Show", "Tank Girl (film)", "Willy Wonka & the Chocolate Factory", "Children of Men", "Snakes on a Plane", "Clue (film)", "Big Trouble in Little China", "Labyrinth (1986 film)", "Speed Racer (film)", "Pacific Rim (film)"]
     },
     {
       "name": "easter_eggs",
@@ -407,6 +452,21 @@
     {"id": "mv2_boxoffice_02", "bucket": "box_office_news", "pattern": "[Film] just pulled off something wild"},
     {"id": "mv2_exp_01", "bucket": "cinema_experiments", "pattern": "That reaction in [film] was not acting"},
     {"id": "mv2_exp_02", "bucket": "cinema_experiments", "pattern": "How did [film] pull off this trick?"},
-    {"id": "mv2_exp_03", "bucket": "cinema_experiments", "pattern": "[Actor] actually did this for [film]"}
+    {"id": "mv2_exp_03", "bucket": "cinema_experiments", "pattern": "[Actor] actually did this for [film]"},
+    {"id": "mv4_score_01", "bucket": "score_sound", "pattern": "That sound in [film] was made from [thing]"},
+    {"id": "mv4_score_02", "bucket": "score_sound", "pattern": "[Composer] wrote [film]'s theme in a strange way"},
+    {"id": "mv4_score_03", "bucket": "score_sound", "pattern": "You never noticed what [film]'s music was doing"},
+    {"id": "mv4_cut_01", "bucket": "alternate_cut", "pattern": "[Film] almost ended in a completely different way"},
+    {"id": "mv4_cut_02", "bucket": "alternate_cut", "pattern": "This scene was cut from [film] for a reason"},
+    {"id": "mv4_cut_03", "bucket": "alternate_cut", "pattern": "The [film] ending audiences never saw"},
+    {"id": "mv4_cast_01", "bucket": "casting_what_if", "pattern": "[Film] almost starred [actor] instead"},
+    {"id": "mv4_cast_02", "bucket": "casting_what_if", "pattern": "[Actor] said no to [film]. Then [actor] took over"},
+    {"id": "mv4_cast_03", "bucket": "casting_what_if", "pattern": "Imagine [film] with [actor] in the lead"},
+    {"id": "mv4_design_01", "bucket": "production_design", "pattern": "That [prop] in [film] was completely real"},
+    {"id": "mv4_design_02", "bucket": "production_design", "pattern": "[Film] built this set for real"},
+    {"id": "mv4_design_03", "bucket": "production_design", "pattern": "Nobody noticed what [film]'s costume was made of"},
+    {"id": "mv4_cult_01", "bucket": "cult_comeback", "pattern": "[Film] flopped, then became a cult classic"},
+    {"id": "mv4_cult_02", "bucket": "cult_comeback", "pattern": "Everyone ignored [film] until [thing] happened"},
+    {"id": "mv4_cult_03", "bucket": "cult_comeback", "pattern": "How [film] came back from the dead"}
   ]
 }

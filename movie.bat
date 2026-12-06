@@ -1,5 +1,5 @@
 @echo off
-rem Movie Shorts. movie.bat = 3 (safe test), movie.bat all / full (one per bucket, 19), movie.bat N (1-30), --bucket NAME, --dry-run
+rem Movie Shorts. movie.bat = 7 (the next 7 buckets in rotation, see data\movie_rotation_state.json), movie.bat all / full (one per bucket, 24), movie.bat N (1-30), --bucket NAME (no rotation), --dry-run
 rem All voiceovers are made first, then rendered one at a time. Nothing is uploaded.
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
@@ -13,7 +13,7 @@ if defined MOVIE_PYTHON set "PYTHON_EXE=%MOVIE_PYTHON%"
 set "VOICE_REF=voices\my_voice.wav"
 set "HOOK_BANK=data\hook_bank.json"
 set "WATCHLIST=config\movie_watchlist.json"
-set "COUNT=3"
+set "COUNT=7"
 set "MAX_SECONDS=58"
 set "EXTRA_ARGS="
 set "DRY_RUN="
@@ -23,8 +23,8 @@ set "FIRST=%~1"
 if not defined FIRST goto :parse_args
 if "%FIRST:~0,2%"=="--" goto :parse_args
 set "COUNT=%FIRST%"
-if /I "%FIRST%"=="all" set "COUNT=19"
-if /I "%FIRST%"=="full" set "COUNT=19"
+if /I "%FIRST%"=="all" set "COUNT=24"
+if /I "%FIRST%"=="full" set "COUNT=24"
 shift
 
 :parse_args

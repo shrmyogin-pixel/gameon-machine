@@ -65,6 +65,11 @@
   button.approve { background: #1b3d2a; border-color: #2a6b43; }
   button.reject { background: #4a2223; border-color: #7a3537; }
   button.uploaded { background: #3a2f55; border-color: #5b4a8a; }
+  .social { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: end; }
+  .social label { margin: 0; }
+  .social input[readonly] { cursor: text; }
+  button.copy { white-space: nowrap; }
+  button.copy.done { border-color: #2a6b43; color: #7fd69c; }
   .localpath { font: 12px/1.3 Consolas, monospace; color: var(--muted, #9aa3b2); word-break: break-all; user-select: all; }
   button.save.dirty { border-color: var(--warn); color: var(--warn); }
   #empty { grid-column: 1 / -1; text-align: center; color: var(--dim); padding: 60px 0; }
@@ -127,6 +132,33 @@ function h(tag, attrs, ...kids) {
   for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false)
     el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
   return el;
+}
+
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext !== false) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall back below */ }
+  }
+  const box = h("textarea", { style: "position:fixed;opacity:0;left:-1000px" });
+  box.value = text;
+  document.body.append(box);
+  box.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+  box.remove();
+  return ok;
+}
+
+// one row of hashtags for a platform: the tags in a read-only box and a button that copies them in one click
+function hashtagRow(label, tagList) {
+  if (!tagList || !tagList.length) return null;
+  const text = tagList.join(" ");
+  const box = h("input", { type: "text", value: text, readonly: true, "aria-label": label + " hashtags" });
+  const btn = h("button", { class: "copy", type: "button", title: "Copy these hashtags", onclick: async () => {
+    const ok = await copyText(text);
+    toast(ok ? label + " hashtags copied" : "Could not copy: select the text and press Ctrl+C", !ok);
+    if (ok) { btn.classList.add("done"); btn.textContent = "Copied"; setTimeout(() => { btn.classList.remove("done"); btn.textContent = "Copy"; }, 1500); }
+  } }, "Copy");
+  return h("div", { class: "social" }, h("label", {}, label + " hashtags (" + tagList.length + ")", box), btn);
 }
 
 let toastTimer;
@@ -311,7 +343,8 @@ function card(clip) {
   if (routeBox) root.append(routeBox);
   root.append(h("label", {}, "Title", title), h("label", {}, "Description", desc),
     h("div", { class: "credit", title: "Locked: every export must keep its credit line" }, clip.credit),
-    h("label", {}, "Tags (comma separated)", tags));
+    h("label", {}, "Tags (comma separated)", tags),
+    hashtagRow("Instagram", clip.hashtags_instagram), hashtagRow("TikTok", clip.hashtags_tiktok));
 
   if (clip.local_path) root.append(h("div", { class: "localpath", title: "Where this file is on your PC" }, clip.local_path));
   const canReview = clip.can_review;

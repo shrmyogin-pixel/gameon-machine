@@ -40,7 +40,7 @@ sys.exit(int(os.environ.get("FAIL_" + args[0].replace("-", "_").upper(), "0")))
 class MovieBat(unittest.TestCase):
     def run_bat(self, *args, name="movie.bat", **env):
         root = Path(self.tmp.name)
-        for f in ("movie.bat", "movie9.bat", "movie10.bat"):
+        for f in ("movie.bat", "movie7.bat", "movie9.bat", "movie10.bat"):
             shutil.copyfile(PROJECT_ROOT / f, root / f)
         (root / "clipper").mkdir(exist_ok=True)
         (root / "config").mkdir(exist_ok=True)
@@ -68,10 +68,18 @@ class MovieBat(unittest.TestCase):
         call = next(c for c in self.calls if c[0] == command)
         return call[call.index(flag) + 1]
 
-    def test_default_is_three_and_each_step_finishes_before_the_next(self):
+    def test_movie7_bat_runs_seven_and_passes_flags_on(self):
+        self.assertEqual(self.run_bat(name="movie7.bat"), 0)
+        self.assertEqual(self.option("movie-tts", "--count"), "7")
+        self.assertEqual(self.option("movie-batch", "--count"), "7")
+        self.assertEqual(self.run_bat("--dry-run", name="movie7.bat"), 0)
+        self.assertEqual(self.option("movie-tts", "--count"), "7")
+        self.assertIn("--dry-run", next(c for c in self.calls if c[0] == "movie-tts"))
+
+    def test_default_is_seven_and_each_step_finishes_before_the_next(self):
         self.assertEqual(self.run_bat(), 0)
         self.assertEqual([c[0] for c in self.calls], ["doctor", "movie-tts", "movie-batch", "movie-qa"])
-        self.assertEqual(self.option("movie-tts", "--count"), "3")
+        self.assertEqual(self.option("movie-tts", "--count"), "7")
         self.assertLess(self.lines.index("end movie-tts"), next(i for i, ln in enumerate(self.lines) if '"movie-batch"' in ln))
         self.assertLess(self.lines.index("end movie-batch"), next(i for i, ln in enumerate(self.lines) if '"movie-qa"' in ln))
         batch = next(c for c in self.calls if c[0] == "movie-batch")
@@ -83,13 +91,13 @@ class MovieBat(unittest.TestCase):
         self.assertEqual(self.pod, ["up", "down"])                              # the Pod only lives for this batch
 
     def test_counts(self):
-        for args, want in ((["9"], "9"), (["10"], "10"), (["25"], "25"), (["30"], "30"), (["all"], "19"), (["FULL"], "19"), (["5"], "5")):
+        for args, want in ((["9"], "9"), (["10"], "10"), (["25"], "25"), (["30"], "30"), (["all"], "24"), (["FULL"], "24"), (["5"], "5")):
             self.assertEqual(self.run_bat(*args), 0, args)
             self.assertEqual(self.option("movie-tts", "--count"), want, args)
             self.assertNotIn(args[0], self.calls[1][self.calls[1].index("--hook-bank") + 2:], args)
         for name in ("movie9.bat", "movie10.bat"):
             self.assertEqual(self.run_bat(name=name), 0)
-            self.assertEqual(self.option("movie-batch", "--count"), "19")
+            self.assertEqual(self.option("movie-batch", "--count"), "24")
 
     def test_bad_counts_run_nothing(self):
         for bad in ("0", "31", "100", "abc"):
@@ -99,7 +107,7 @@ class MovieBat(unittest.TestCase):
     def test_flags_pass_through_with_or_without_a_count(self):
         self.assertEqual(self.run_bat("--bucket", "micro_essay"), 0)
         for command in ("movie-tts", "movie-batch"):
-            self.assertEqual(self.option(command, "--count"), "3")
+            self.assertEqual(self.option(command, "--count"), "7")
             self.assertEqual(self.option(command, "--bucket"), "micro_essay")
         self.assertEqual(self.run_bat("2", "--bucket", "easter_eggs"), 0)
         self.assertEqual(self.option("movie-batch", "--count"), "2")

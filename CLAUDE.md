@@ -18,10 +18,14 @@ a human reviews at `python -m clipper review` (http://127.0.0.1:8765).
 `doctor` -> `runpod up` -> `movie-tts` (clipper/movie.py: radar, sources, duplicate guard, writer, voice) ->
 `movie-batch` (clipper/movie_batch.py: clips, stills, vet, render) -> `runpod down` -> `movie-qa`.
 - **Radar** `movie_trends.py`: Netflix, box office, Wikipedia views, TMDB, trailers, trade feeds; cached 3 h.
-- **Buckets**: 19 in `config/movie_watchlist.json` (`BUCKET_NAMES` in movie.py), incl. `cinema_experiments`
-  (ON-SET EXPERIMENTS). Hooks: `data/hook_bank.json`. Writer router: `llm.py` (claude -> nemotron -> gemini -> openrouter free).
+- **Buckets**: 24 in `config/movie_watchlist.json` (`BUCKET_NAMES` in movie.py), incl. `cinema_experiments`
+  (ON-SET EXPERIMENTS) and the history buckets `score_sound`, `alternate_cut`, `casting_what_if`, `production_design`,
+  `cult_comeback` (own gates `GATES` / `SCRIPT_ANGLE`). Hooks: `data/hook_bank.json`. Writer router: `llm.py` (claude -> nemotron -> gemini -> openrouter free).
 - **Candidate flow** (`movie.source_sets`): feed rows (incl. leak/set-scoop rows, flagged and boosted) -> radar films ->
   evergreen list -> bucket catalog when feeds are sparse. Then duplicate guard, TMDB/Wikidata year check, `source_gap`.
+- **Batch**: 7 Shorts by default (`movie.bat`, `movie7.bat`); buckets rotate, pointer in
+  `data/movie_rotation_state.json` (by name; `--bucket` / `--dry-run` do not move it). Review shows 4-5 Instagram and 4-5
+  TikTok hashtags per Short with Copy buttons (`movie_hashtags.py`, stored in `analysis.json`).
 - **Writer budget**: `[movie] writer_attempts` (default 3 sources per slot; critic_consensus / talk_of_town 5), a repeat
   is skipped without re-asking. `film_repeat_days = 0` means no cross-angle ban; same film + same angle is still blocked
   unless the source article is new.

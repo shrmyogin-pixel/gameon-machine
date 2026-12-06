@@ -15,7 +15,8 @@ from pathlib import Path
 
 import re
 
-from . import db, hookbank, movie, movie_beats, movie_cta, movie_frame, movie_media, movie_qa, movie_route, movie_vet, qa
+from . import (db, hookbank, movie, movie_beats, movie_cta, movie_frame, movie_hashtags, movie_media, movie_qa, movie_route,
+               movie_vet, qa)
 from .config import PROJECT_ROOT, Config, expand_path
 from .movie import MAX_SECONDS, Draft, MovieError, NoFootage
 
@@ -571,11 +572,14 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
             "score": draft.score, "reason": draft.score_reason, "banger": False, "sensitive": draft.sensitive, "sensitive_reason": draft.sensitive_reason,
             "start": 0.0, "end": round(dur, 2), "title": draft.title, "hook": draft.hook.upper(), "meme_caption": [],
             "tags": draft.tags, "hashtags": draft.hashtags, "description": draft.description,
+            "social_hashtags": movie_hashtags.build(draft.bucket, draft.films, draft.verified, draft.signals, draft.actors),
             "description_full": "\n".join([*lines, credit]), "credit_line": credit,
             "movie": {"channel": channel["channel_name"], "handle": channel["channel_handle"], "cta": info.get("cta"),
                       "bucket": draft.bucket, "films": draft.films, "headline": main.title, "script": draft.script,
                       "voice": data["voice"], "critics": draft.critics, "mature": draft.mature,
                       "signals": draft.signals, "pre_score": draft.pre_score, "ai_score": draft.score,
+                      "actors": draft.actors, "verified": {k: (draft.verified or {}).get(k) for k in
+                                                           ("canonical_title", "directors", "cast") if (draft.verified or {}).get(k)},
                       "sources": [{"outlet": s.outlet, "url": s.link} for s in draft.sources]},
             "news": {"headline": "" if main.film else main.title},
             "music": ({"title": music["title"], "file": music["file"], "attribution": music.get("attribution")}

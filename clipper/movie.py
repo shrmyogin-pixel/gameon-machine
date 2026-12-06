@@ -30,10 +30,15 @@ log = logging.getLogger("clipper")
 
 WATCHLIST_FILE = PROJECT_ROOT / "config" / "movie_watchlist.json"
 # in batch order: the talk of the town first, then deep dives, then the older catalogue formats
-BUCKET_NAMES = ("talk_of_town", "hype_watch", "showdown", "post_credits", "director_signature", "actor_spotlight",
-                "true_story", "fan_theories", "announcements_roundup", "critic_consensus", "audience_split",
-                "micro_essay", "global_cinema", "aged_audit", "easter_eggs", "ending_explained", "box_office_news",
+# The order is also the rotation order (see rotation_start): news-driven and history-driven buckets alternate, so any
+# 7 in a row mix both.
+BUCKET_NAMES = ("talk_of_town", "hype_watch", "showdown", "score_sound", "post_credits", "director_signature",
+                "actor_spotlight", "alternate_cut", "true_story", "fan_theories", "announcements_roundup",
+                "casting_what_if", "critic_consensus", "audience_split", "micro_essay", "production_design",
+                "global_cinema", "aged_audit", "cult_comeback", "easter_eggs", "ending_explained", "box_office_news",
                 "cinema_experiments", "comic_vs_screen")
+DEFAULT_COUNT = 7              # Shorts per run of movie.bat / movie7.bat
+ROTATION_FILE = "movie_rotation_state.json"
 MAX_COUNT = 30                 # Shorts one batch may ask for; buckets are cycled to reach it
 MAX_SECONDS = 58.0             # hard ceiling of a movie Short, tail included
 WIKI_API = "https://en.wikipedia.org/w/api.php"
@@ -61,6 +66,47 @@ EXPERIMENTS = {
                               r"for|learn(?:ed)? to (?:play|fly|speak|dive|fight)", re.I),
     "illusion": re.compile(r"forced perspective|rotating (?:set|room|corridor|hallway|centrifuge)|centrifuge|practical effects?|"
                            r"in[- ]camera|miniatures?|parabolic|weightless|bullet time|optical illusion|camera trick", re.I),
+}
+# the five history buckets added with the 7-a-day rotation: what the source must contain before the writer is asked
+# (pattern, distinct matches needed, reason), and what the finished script must still show of that angle
+GATES = {
+    "score_sound": ((re.compile(r"\b(?:composer|score[ds]?|soundtrack|theme (?:music|song|tune)|leitmotif|orchestra\w*|synthesi[sz]ers?|"
+                                r"sound (?:design\w*|effects?|mix\w*)|foley|choir|instrument\w*|recorded|musicians?|"
+                                r"horns?|strings|percussion|silence)\b", re.I), 3,
+                    "the source says too little about the film's score or sound"),),
+    "alternate_cut": ((re.compile(r"\b(?:deleted scenes?|alternat(?:e|ive) (?:ending|cut|version|scene)|original ending|cut from|was cut|"
+                                  r"were cut|test screenings?|reshoots?|reshot|scrapped|director'?s cut|final cut|extended (?:cut|edition)|"
+                                  r"workprint|rewritten|re-?edited|removed from|studio (?:wanted|demanded|insisted|ordered|feared))\b",
+                                  re.I), 1, "the source describes no cut, changed or alternate scene"),),
+    "casting_what_if": ((re.compile(r"\b(?:almost (?:cast|played|got)|nearly (?:cast|played|got)|originally (?:cast|offered|intended|"
+                                    r"written for|set to)|initially (?:cast|offered|considered)|first choice|turned down|declined|"
+                                    r"passed on|auditioned|considered for|was offered|were offered|offered the (?:role|part)|replaced|"
+                                    r"recast|dropped out|(?:was|were) (?:cast|chosen) instead|in talks to (?:play|star))\b", re.I), 2,
+                         "the source names no actor who was nearly cast, declined or was replaced"),),
+    "production_design": ((re.compile(r"\b(?:production designers?|art direct\w*|set designers?|costume designers?|props?|prop master|"
+                                      r"wardrobe|sets? (?:was|were|are) built|built (?:a|an|the|full|over|from|by)|constructed|"
+                                      r"full[- ]scale|replicas?|backlot|soundstages?|practical sets?|handmade|hand-built|"
+                                      r"miniatures?|scale models?|blueprints?|costumes?)\b", re.I), 2,
+                          "the source describes no concrete prop, set or costume"),),
+    "cult_comeback": ((re.compile(r"\b(?:cult (?:classic|film|following|status|favou?rite|hit|audience|movie)|box[- ]office "
+                                  r"(?:bomb|failure|flop|disappoint\w*)|flopped|bombed|underperform\w*|rediscover\w*|reappraisal|"
+                                  r"reassess\w*|re-?evaluat\w*|restor(?:ed|ation)|re-?releas\w*|revival|midnight (?:movie|screening)s?|"
+                                  r"festival|grew in stature|word of mouth|home video)\b", re.I), 2,
+                       "the source describes no cult following, revival or comeback"),),
+}
+SCRIPT_ANGLE = {
+    "score_sound": (re.compile(r"\b(score|music|composer|theme|sound|soundtrack|orchestra|synth\w*|instrument\w*|noise|silence)\b", re.I),
+                    "the script must be about the film's music or sound"),
+    "alternate_cut": (re.compile(r"\b(cut|deleted|alternate|alternative|original ending|reshoot\w*|test screening\w*|scrapped|rewr\w+|"
+                                 r"director'?s cut|final cut|extended|changed|replaced)\b", re.I),
+                      "the script must say what was cut or changed"),
+    "casting_what_if": (re.compile(r"\b(almost|nearly|originally|first choice|turned down|declined|passed on|auditioned|considered|"
+                                   r"offered|replaced|instead|recast|dropped out|before)\b", re.I),
+                        "the script must say who was nearly cast or replaced"),
+    "production_design": (re.compile(r"\b(prop|props|set|sets|built|build|costume\w*|design\w*|replica|miniature\w*|model\w*|practical|"
+                                     r"made of|handmade)\b", re.I), "the script must be about a prop, set or costume"),
+    "cult_comeback": (re.compile(r"\b(cult|flop\w*|bomb\w*|rediscover\w*|restor\w*|re-?releas\w*|festival|revival|reappraisal|"
+                                 r"underperform\w*|comeback|ignored|midnight)\b", re.I), "the script must tell the comeback"),
 }
 # what the source must contain before the writer is asked, for the newer buckets
 POST_CREDITS = re.compile(r"(?:post|mid|end)[- ]credits?|stinger|extended (?:cut|edition|version)|director'?s cut|"
@@ -179,6 +225,35 @@ def plan_slots(buckets: list[dict], count: int, only: list[str] | None = None) -
 
 def work_dir(cfg: Config) -> Path:
     return cfg.data_dir / "movie_work"
+
+
+# ------------------------------------------------------------------ rotation
+def rotation_path(cfg: Config) -> Path:
+    return cfg.data_dir / ROTATION_FILE
+
+
+def rotation_start(cfg: Config, names: list[str]) -> int:
+    """Where this run starts in `names` (the buckets in watchlist order): the bucket after the last one the previous run
+    reached, kept by NAME in data/movie_rotation_state.json so adding or removing a bucket never breaks it. 0 when there is
+    no usable state."""
+    state = _read_json(rotation_path(cfg), {})
+    if not isinstance(state, dict) or not names:
+        return 0
+    if state.get("next") in names:
+        return names.index(state["next"])
+    try:
+        return int(state.get("index", 0)) % len(names)
+    except (TypeError, ValueError):
+        return 0
+
+
+def save_rotation(cfg: Config, names: list[str], start: int, walked: int, made: list[str]) -> None:
+    """The next run continues after the `walked` buckets this run looked at (a bucket with nothing today counts)."""
+    if not names:
+        return
+    nxt = (start + max(0, walked)) % len(names)
+    write_json(rotation_path(cfg), {"version": 1, "next": names[nxt], "index": nxt, "pool": len(names),
+                                    "last_run": made, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
 
 
 def _read_json(path: Path, default):
@@ -429,7 +504,8 @@ def feed_sources(cfg: Config, wl: dict, bucket: dict, radar: dict, now: datetime
 
 
 RELEASED_ONLY = ("critic_consensus", "audience_split", "ending_explained", "micro_essay", "aged_audit",
-                 "cinema_experiments", "true_story", "post_credits")
+                 "cinema_experiments", "true_story", "post_credits", "score_sound", "alternate_cut", "casting_what_if",
+                 "production_design", "cult_comeback")
 UPCOMING_ONLY = ("hype_watch",)
 
 
@@ -452,7 +528,7 @@ def trending_articles(wl: dict, bucket: dict, radar: dict, now: datetime | None 
         seen_by_public = bool(film.get("netflix") or film.get("box_office")) or (released and int(film["year"]) < year)
         if name in ("ending_explained", "audience_split") and not seen_by_public:
             continue
-        if name == "aged_audit" and int(film["year"]) >= year:
+        if name in ("aged_audit", "cult_comeback") and int(film["year"]) >= year:
             continue
         if name == "easter_eggs" and not (film.get("eggs") or film.get("box_office") or film.get("netflix")):
             continue
@@ -630,6 +706,10 @@ def source_gap(bucket: str, sources: list) -> str:
         return "no critic aggregate in the source"
     if bucket == "cinema_experiments" and not any(r.search(text) for r in EXPERIMENTS.values()):
         return "the source describes no on-set experiment"
+    if gate := GATES.get(bucket):
+        for pattern, least, why in gate:
+            if len({m.group(0).lower() for m in pattern.finditer(text)}) < least:
+                return why
     if bucket == "comic_vs_screen" and not COMICS.search(text):
         return "the source says nothing about the comics behind the film"
     if bucket == "post_credits" and not POST_CREDITS.search(text):
@@ -647,6 +727,11 @@ def source_gap(bucket: str, sources: list) -> str:
 
 # ------------------------------------------------------------------ writer
 TASKS = {
+    "score_sound": "Tell ONE story about this film's music or sound that the source describes: who made it and the unusual thing they did (an instrument, a recording method, a sound made from something unexpected, a theme written a certain way, silence used on purpose) and what it does to the viewer. Name the composer or sound designer only as the source does. If the source says nothing concrete about the score or sound, reply with skip.",
+    "alternate_cut": "Tell what was CUT, CHANGED or REPLACED in this film, as the source describes it: a deleted scene, an alternate or original ending, a reshoot, a change after test screenings or a studio demand. Say what the audience saw instead and, if the source says, why it changed. Say this contains spoilers. If the source describes no such change, reply with skip.",
+    "casting_what_if": "A casting 'sliding doors' story: who was nearly cast, turned this part down or was replaced in this film, and who got it instead, exactly as the source states it. Say what the film might have been like only if the source says so; never invent how it would have gone. Never anything about private life. If the source names no alternative actor or casting change, reply with skip.",
+    "production_design": "Show ONE prop, set, costume or build from this film that the source describes: what it was made of, its size or how long it took, and why the filmmakers made it real or by hand. Use only concrete details in the source. If the source describes no concrete prop, set or costume, reply with skip.",
+    "cult_comeback": "Tell how this film went from ignored or failed to loved: how it did at first (reception or box office, with figures only if the source gives them), then the revival the source describes (a cult following, a festival or midnight screening, a restoration or re-release, a critical reappraisal) and what changed. If the source describes no comeback, reply with skip.",
     "comic_vs_screen": "Compare this superhero film with the comics it adapts: one or two CONCRETE differences (story, character, costume, fate or order of events) that the source states, what the comic did and what the film did instead. When there is a THE COMIC row, a difference is something its plot and the film's plot clearly tell differently; never treat something one of them just leaves out as a difference. Say which worked better ONLY by quoting what the source reports (a named critic, a filmmaker's reason, reception); otherwise lay out both sides and give no verdict of your own. Never describe a comic or a film detail from memory; reply with skip if the rows show no actual difference.",
     "announcements_roundup": "Choose 4 or 5 DIFFERENT upcoming movies from the rows, each from a row that is itself news about that unreleased film (never a streaming, home-release or old-film story). For each give what its row states: release date or window, main cast, director. List them in 'films' with the row id of each in 'source_ids' (same order).",
     "critic_consensus": "Sum up what critics praised AND what they criticised about this released film. In 'critics' list every critic or publication named in the source whose argument you used or weighed: at least {min_critics}, at most 20, each as {{\"name\": ..., \"stance\": \"positive\" | \"negative\" | \"mixed\", \"point\": ...}}. Names must be written exactly as in the source. Include at least two negative or mixed points. If the source names fewer than {min_critics}, reply with skip.",
@@ -791,6 +876,9 @@ def fact_problems(bucket: str, draft: Draft, data: dict, min_critics: int) -> li
             problems.append("'experiment' must be reaction, preparation or illusion")
         elif not EXPERIMENTS[kind].search(source):
             problems.append(f"the source describes no {kind} experiment")
+    if angle := SCRIPT_ANGLE.get(bucket):
+        if not angle[0].search(draft.script):
+            problems.append(angle[1])
     if bucket == "comic_vs_screen" and not COMICS.search(draft.script):
         problems.append("the script must say what the comics did")
     if bucket == "showdown" and not 3 <= len(draft.films) <= 5:
@@ -1292,12 +1380,20 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
     `note`: a one-off instruction for the writer ("this Short is a retirement farewell for ..."), added to its prompt."""
     wl = load_watchlist()
     order = list({b["name"]: b for b in plan_slots(wl["buckets"], MAX_COUNT, only)}.values())   # each bucket once
-    if not only and not film:                                # review decides who goes first (movie_learn)
+    rotating = not only and not film and bool(settings(cfg).get("rotation", True))
+    start = 0
+    if not only and not film:
         stats = movie_learn.bucket_stats(cfg)
-        order = movie_learn.learned_order(order, stats)
+        if rotating:                  # round-robin through every bucket: this run starts where the last one stopped
+            names = [b["name"] for b in order]
+            start = rotation_start(cfg, names)
+            order = order[start:] + order[:start]
+            log.info("movie: rotation starts at %s (%d of %d)", order[0]["name"], start + 1, len(order))
+        else:                         # [movie] rotation = false: review decides who goes first (movie_learn)
+            order = movie_learn.learned_order(order, stats)
+            log.info("movie: learned bucket order: %s", ", ".join(b["name"] for b in order))
         if not dry_run:
             movie_learn.write_playbook(cfg, stats, [b["name"] for b in order])
-        log.info("movie: learned bucket order: %s", ", ".join(b["name"] for b in order))
     slots = plan_slots(wl["buckets"], count, only)
     max_seconds = min(float(max_seconds), MAX_SECONDS)
     voice_ref = voice_ref or expand_path(str(settings(cfg)["voice_ref"]))
@@ -1354,6 +1450,12 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
             log.warning("movie: %s gave nothing: %s; the next bucket fills its place", name, str(exc)[:300])
             queue["failed"].append([name, str(exc)[:300]])
             dead.add(name)
+    if rotating and not dry_run and order:
+        try:
+            save_rotation(cfg, [b["name"] for b in sorted(order, key=lambda b: BUCKET_NAMES.index(b["name"]))], start, turn,
+                          [Path(p).name.split("-", 3)[-1] for p in queue["items"]])
+        except Exception:
+            log.exception("movie: could not save the rotation pointer (ignored)")
     if not dry_run:
         for old in (work_dir(cfg) / "queue").glob("*"):            # an earlier run's leftovers are not rendered later
             if old.is_dir() and not old.name.startswith(run_id):
