@@ -37,6 +37,43 @@ class GpuOrderTests(unittest.TestCase):
         self.assertEqual(ps.gpu_order(gpus, ["NVIDIA L4", "NVIDIA GeForce RTX 5090"])[0], "NVIDIA GeForce RTX 4090")
 
 
+class LeftoverHeartbeat(unittest.TestCase):
+    """A Pod ended a moment ago leaves a heartbeat that looks fresh; `up` must not take it for a worker started by hand."""
+    def run_live(self, ended_ago, beats):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "s.json"
+            if ended_ago is not None:
+                path.with_name("runpod_last_end.json").write_text(json.dumps({"at": time.time() - ended_ago}))
+            slept = []
+            with mock.patch.object(ps, "state_path", return_value=path),                     mock.patch.object(ps, "beat_now", side_effect=list(beats)):
+                got = ps.live_beat(None, {}, sleep=slept.append)
+        return got, slept
+
+    def test_a_heartbeat_right_after_down_is_waited_out(self):
+        got, slept = self.run_live(ended_ago=20, beats=[{"nvenc": True}, None])
+        self.assertIsNone(got)                                          # gone after the wait: a new Pod is started
+        self.assertEqual(len(slept), 1)
+        self.assertGreater(slept[0], 100)
+
+    def test_a_worker_that_survives_the_wait_is_a_real_one(self):
+        got, _ = self.run_live(ended_ago=20, beats=[{"nvenc": True}, {"nvenc": True}])
+        self.assertEqual(got, {"nvenc": True})
+
+    def test_an_old_end_or_no_end_changes_nothing(self):
+        self.assertEqual(self.run_live(ended_ago=900, beats=[{"nvenc": True}]), ({"nvenc": True}, []))
+        self.assertEqual(self.run_live(ended_ago=None, beats=[{"nvenc": True}]), ({"nvenc": True}, []))
+        self.assertEqual(self.run_live(ended_ago=20, beats=[None]), (None, []))
+
+    def test_down_leaves_the_marker(self):
+        cfg = load_config()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "s.json"
+            path.write_text(json.dumps({**STATE, "pod_id": "mine", "created": time.time()}))
+            with mock.patch.object(ps, "state_path", return_value=path),                     mock.patch.object(rh, "values", return_value={"RUNPOD_API_KEY": "k"}),                     mock.patch.object(ps, "terminate", return_value=True):
+                ps.down(cfg)
+            self.assertLess(abs(json.loads(path.with_name("runpod_last_end.json").read_text())["at"] - time.time()), 5)
+
+
 class BodyTests(unittest.TestCase):
     def test_body_mounts_the_volume_and_starts_the_worker(self):
         b = ps.pod_body(ps.DEFAULTS, "NVIDIA GeForce RTX 4090", "vol1", "EU-RO-1", "1204-0900")

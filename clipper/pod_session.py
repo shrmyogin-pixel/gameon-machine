@@ -127,6 +127,28 @@ def beat_now(v: dict) -> dict | None:
     return rh.worker_status(v)
 
 
+def ended_marker(cfg: Config | None) -> Path:
+    return state_path(cfg).with_name("runpod_last_end.json")
+
+
+def live_beat(cfg: Config | None, v: dict, sleep=time.sleep) -> dict | None:
+    """The worker's heartbeat, but not the leftover of a Pod this session ended a moment ago: that heartbeat looks fresh for
+    up to BEAT_FRESH seconds, and `up` took it for a worker started by hand and started nothing (no cloned voice, no NVENC)."""
+    beat = beat_now(v)
+    if not beat:
+        return None
+    try:
+        ended = float(json.loads(ended_marker(cfg).read_text(encoding="utf-8"))["at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return beat
+    wait = ended + rh.BEAT_FRESH + 10 - time.time()
+    if wait > 0:
+        print(f"runpod: the heartbeat is from the Pod that was just ended; waiting {wait:.0f} s for it to clear")
+        sleep(wait)
+        return beat_now(v)
+    return beat
+
+
 # ------------------------------------------------------------------ up / down
 def up(cfg: Config) -> int:
     s = settings(cfg)
@@ -145,7 +167,7 @@ def up(cfg: Config) -> int:
         if not down(cfg, quiet=True):
             print("runpod: COULD NOT END THE EARLIER POD. Stop it in the console. Not starting another.")
             return 1
-    if beat_now(v):
+    if live_beat(cfg, v):
         print("runpod: a worker is already running (started by hand); using it and leaving it alone")
         return 0
     stamp = datetime.now().strftime("%m%d-%H%M")
@@ -225,6 +247,10 @@ def down(cfg: Config, quiet: bool = False) -> bool:
     spent = (time.time() - float(state.get("created", time.time()))) / 3600 * float(state.get("cost_per_hr", 0))
     if terminate(key, state["pod_id"]):
         write_state(cfg, None)
+        try:
+            ended_marker(cfg).write_text(json.dumps({"at": time.time()}), encoding="utf-8")
+        except OSError:
+            pass
         print(f"runpod: ended {state['pod_id']} (about ${spent:.2f} for this session; the network volume is kept)")
         return True
     print(f"runpod: COULD NOT CONFIRM {state['pod_id']} ended. Check the console NOW.")
