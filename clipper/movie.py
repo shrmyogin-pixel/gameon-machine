@@ -1091,8 +1091,12 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
     if not LOOP_END.search(body):
         raise MovieError('the last sentence must be a lead-in ending with "..." on a connector word (why, because, how, '
                          'if, when, so, that) that flows into the first hook')
-    if len(words_of(re.split(r"(?<=[.!?])\s+", body.strip())[-1])) > CLOSING_MAX_WORDS:
-        raise MovieError("the closing line must be at most 12 words")
+    sentences = re.split(r"(?<=[.!?])\s+", body.strip())
+    closing = sentences[-1].split()
+    if len(closing) > CLOSING_MAX_WORDS:                      # an over-long lead-in keeps its last words (the connector), not a rejection
+        body = " ".join([*sentences[:-1], " ".join(closing[-CLOSING_MAX_WORDS:])]).strip()
+        if not LOOP_END.search(body):
+            raise MovieError("the closing line must be at most 12 words and end on ...")
     words = chosen.words + len(body.split())
     if not int(s["script_min_words"]) <= words <= int(s["script_max_words"]):
         raise MovieError(f"hook + script_body must be {s['script_min_words']}-{s['script_max_words']} words, got {words}; "

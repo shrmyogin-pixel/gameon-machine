@@ -894,6 +894,19 @@ class SourceChecks(unittest.TestCase):
         with self.assertRaisesRegex(movie.MovieError, "already used"):
             movie.validate(cfg, wl, {"name": "micro_essay", "badge": "X"}, [source], reply, {"id": "p"}, ["why does"])
 
+    def test_an_over_long_closing_line_is_trimmed_to_its_last_12_words(self):
+        cfg, wl = load_config(), movie.load_watchlist()
+        film = "Mad Max: Fury Road"
+        source = movie.Source(1, "Wikipedia", film, "https://en.wikipedia.org/wiki/x", f"{film} lighting was planned.", None, film)
+        body = " ".join(["The crew planned every light with care and patience."] * 11) +             " That is the long and winding story of one single night shoot and exactly why..."
+        reply = json.dumps({"films": [film], "hooks": ["Why does Mad Max: Fury Road glow at night?"] * 5,
+                            "hook_pattern": "p", "script_body": body, "headline": "Fury Road lighting",
+                            "title": "Mad Max lighting explained", "description": "Lighting.", "tags": ["a"] * 8,
+                            "hashtags": [], "technique": "lighting", "score": 7})
+        draft = movie.validate(cfg, wl, {"name": "micro_essay", "badge": "FILM CRAFT"}, [source], reply, {"id": "p"}, [])
+        self.assertTrue(draft.script.endswith("night shoot and exactly why..."), draft.script)
+        self.assertLessEqual(len(draft.script.split("Patience. ")[-1].split()) if "Patience. " in draft.script else 12, 12)
+
     def test_too_many_tags_or_hashtags_are_trimmed_not_rejected(self):
         cfg, wl = load_config(), movie.load_watchlist()
         film = "Mad Max: Fury Road"

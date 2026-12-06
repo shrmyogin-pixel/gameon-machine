@@ -23,13 +23,14 @@ a human reviews at `python -m clipper review` (http://127.0.0.1:8765).
   `cult_comeback`, `filming_locations`, `quote_origins`, `budget_vs_gross`, `practical_stunts`, `franchise_order`,
   `film_connections`, `trailer_poster_breakdown`, `awards_trivia`, `cast_reunions` (own gates `GATES` / `SCRIPT_ANGLE`).
   Merged away: audience_split (into critic_consensus), aged_audit (into cult_comeback), box_office_news (into budget_vs_gross). Hooks: `data/hook_bank.json`. Router `llm.py`, chains set in `config.toml [llm]`:
-  writer nemotron (Nano, then Ultra) -> gemini -> claude -> openrouter free; vet gemini -> claude; pre-screen nemotron Nano -> gemini.
+  writer, research and vet are Claude only for now (Nemotron/Gemini/OpenRouter kept timing out or hit quota; the old chains are in a
+  config.toml comment); pre-screen (only with `--note`) nemotron Nano -> gemini. An over-long closing line is trimmed to its last 12 words.
   A bucket with `"writer_provider": "claude"` (showdown, score_sound, post_credits, director_signature, quote_origins: they skip
   often on the small models) asks Claude first, then the chain above.
 - **Candidate flow** (`movie.source_sets`): feed rows (incl. leak/set-scoop rows, flagged and boosted) -> radar films ->
   evergreen list -> bucket catalog when feeds are sparse or the bucket has `catalog_fallback: true` (critic_consensus,
   micro_essay, ending_explained, cult_comeback: live radar films first, own list after). `source_gap` runs
-  BEFORE the TMDB/Wikidata lookups, then `movie_brief.plan` (role `research`: Gemini -> Nemotron -> free -> Claude, one grounded search,
+  BEFORE the TMDB/Wikidata lookups, then `movie_brief.plan` (role `research`: Claude for now; grounded search off,
   cached 12 h) makes a story plan the writer follows; no traceable facts = no writer call; a rejection the source cannot fix (`SOURCE_BOUND`) or a repeated one ends the retries.
 - **Batch**: 7 Shorts by default, a hard cap even across refills (`movie.bat`, `movie7.bat`); buckets rotate, pointer in
   `data/movie_rotation_state.json` (by name; `--bucket` / `--dry-run` do not move it). Review shows 4-5 Instagram and 4-5

@@ -151,10 +151,10 @@ class ConfiguredChains(unittest.TestCase):
     """config.toml routes Claude quota last: Nemotron and Gemini write, Gemini vets, Nano screens."""
     def test_config_order(self):
         cfg = load_config()
-        self.assertEqual(llm.chain(cfg, "writer"), ["nemotron", "gemini", "claude", "openrouter"])
-        self.assertEqual(llm.chain(cfg, "vet")[0], "gemini")
+        for role in ("writer", "research", "vet"):                       # Claude only for now (see config.toml)
+            self.assertEqual(llm.chain(cfg, role), ["claude"], role)
         self.assertEqual(llm.chain(cfg, "screen"), ["nemotron", "gemini", "openrouter"])
-        self.assertEqual(cfg.ai["vetter"], "gemini")
+        self.assertEqual(cfg.ai["vetter"], "claude")
         self.assertIs(cfg.ai["prescreen"], True)
 
 
