@@ -153,5 +153,70 @@ class LocationsAndQuotes(unittest.TestCase):
             self.assertIn(old, ids)
 
 
+class ClaudeFirstBuckets(unittest.TestCase):
+    """A bucket's "writer_provider" asks that provider first; the configured chain follows if it fails or is resting."""
+    def setUp(self):
+        from clipper import llm
+        self.llm = llm
+        llm.reset()
+        self.addCleanup(llm.reset)
+        self.cfg = load_config()
+        self.cfg.raw["llm"] = {"writer": ["nemotron", "gemini", "claude", "openrouter"]}
+        self.calls = []
+
+    def table(self, **errors):
+        def make(name):
+            def provider(cfg, role, prompt_for, folder, images):
+                self.calls.append(name)
+                if name in errors:
+                    raise movie_editor_error(errors[name])
+                return '{"ok": 1}'
+            return provider
+        return mock.patch.dict(self.llm.PROVIDERS, {n: make(n) for n in ("claude", "nemotron", "gemini", "openrouter")}, clear=True)
+
+    def test_default_chain_keeps_claude_third(self):
+        with self.table():
+            self.llm.ask(self.cfg, "writer", "p", Path("."))
+        self.assertEqual(self.calls, ["nemotron"])
+
+    def test_claude_first_when_the_bucket_asks(self):
+        with self.table():
+            self.llm.ask(self.cfg, "writer", "p", Path("."), first="claude")
+        self.assertEqual(self.calls, ["claude"])
+
+    def test_falls_back_to_the_chain_in_order_when_claude_fails(self):
+        with self.table(claude="claude timed out"):
+            self.llm.ask(self.cfg, "writer", "p", Path("."), first="claude")
+        self.assertEqual(self.calls, ["claude", "nemotron"])
+
+    def test_a_resting_claude_is_not_forced_to_the_front(self):
+        self.llm.mark_down("claude", "claude timed out")
+        with self.table():
+            self.llm.ask(self.cfg, "writer", "p", Path("."), first="claude")
+        self.assertEqual(self.calls, ["nemotron"])
+
+    def test_an_unknown_provider_is_ignored(self):
+        with self.table():
+            self.llm.ask(self.cfg, "writer", "p", Path("."), first="gpt")
+        self.assertEqual(self.calls, ["nemotron"])
+
+    def test_call_writer_passes_the_bucket_provider_in_auto_mode(self):
+        self.cfg.ai["writer"] = "auto"
+        with mock.patch.object(self.llm, "ask", return_value="{}") as ask:
+            movie.call_writer(self.cfg, "p", Path("."), "claude")
+        self.assertEqual(ask.call_args.kwargs["first"], "claude")
+
+    def test_the_five_buckets_are_claude_first_and_the_rest_are_not(self):
+        wl = movie.load_watchlist()
+        claude = {b["name"] for b in wl["buckets"] if b.get("writer_provider") == "claude"}
+        self.assertEqual(claude, {"showdown", "score_sound", "post_credits", "director_signature", "quote_origins"})
+        self.assertEqual(len(wl["buckets"]), 26)
+
+
+def movie_editor_error(message):
+    from clipper.editor import EditorError
+    return EditorError(message)
+
+
 if __name__ == "__main__":
     unittest.main()

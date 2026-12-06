@@ -22,6 +22,8 @@ a human reviews at `python -m clipper review` (http://127.0.0.1:8765).
   (ON-SET EXPERIMENTS) and the history buckets `score_sound`, `alternate_cut`, `casting_what_if`, `production_design`,
   `cult_comeback`, `filming_locations`, `quote_origins` (own gates `GATES` / `SCRIPT_ANGLE`). Hooks: `data/hook_bank.json`. Router `llm.py`, chains set in `config.toml [llm]`:
   writer nemotron (Nano, then Ultra) -> gemini -> claude -> openrouter free; vet gemini -> claude; pre-screen nemotron Nano -> gemini.
+  A bucket with `"writer_provider": "claude"` (showdown, score_sound, post_credits, director_signature, quote_origins: they skip
+  often on the small models) asks Claude first, then the chain above.
 - **Candidate flow** (`movie.source_sets`): feed rows (incl. leak/set-scoop rows, flagged and boosted) -> radar films ->
   evergreen list -> bucket catalog when feeds are sparse or the bucket has `catalog_fallback: true` (critic_consensus,
   audience_split, micro_essay, aged_audit, ending_explained: live radar films first, own list after). `source_gap` runs

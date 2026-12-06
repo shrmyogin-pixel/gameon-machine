@@ -116,6 +116,7 @@
     },
     {
       "name": "showdown",
+      "writer_provider": "claude",
       "badge": "WHO DID IT BEST",
       "evergreen": true,
       "subject": true,
@@ -144,6 +145,7 @@
     },
     {
       "name": "score_sound",
+      "writer_provider": "claude",
       "badge": "SCORE & SOUND",
       "evergreen": true,
       "trending": false,
@@ -153,6 +155,7 @@
     },
     {
       "name": "post_credits",
+      "writer_provider": "claude",
       "badge": "POST-CREDITS",
       "feeds": [
         "Screen Rant",
@@ -178,6 +181,7 @@
     },
     {
       "name": "director_signature",
+      "writer_provider": "claude",
       "badge": "DIRECTOR'S TRICKS",
       "evergreen": true,
       "subject": true,
@@ -239,6 +243,7 @@
     },
     {
       "name": "quote_origins",
+      "writer_provider": "claude",
       "badge": "QUOTE ORIGINS",
       "evergreen": true,
       "trending": false,

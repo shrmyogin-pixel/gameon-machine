@@ -1094,16 +1094,17 @@ def note_no_footage(cfg: Config, film: str) -> None:
 WRITERS = ("claude", "nemotron", "auto")
 
 
-def call_writer(cfg: Config, prompt: str, folder: Path) -> str:
+def call_writer(cfg: Config, prompt: str, folder: Path, provider: str = "") -> str:
     """The script writer's reply text for `prompt`. `[ai] writer`: "claude" (headless Claude only), "nemotron" (Nemotron
     only) or "auto" (the router: Claude, then Nemotron, then Gemini, skipping any that is down or gives no JSON; see
-    llm.py). Whoever answers, the reply goes through validate() and every check after it, unchanged."""
+    llm.py). `provider` (a bucket's "writer_provider", e.g. "claude") is asked FIRST in "auto" mode and the configured chain
+    follows it if it fails or is resting. Whoever answers, the reply goes through validate() and every check after it, unchanged."""
     which = str(cfg.ai.get("writer", "claude")).strip().lower()
     if which not in WRITERS:
         raise MovieError(f"[ai] writer must be one of {', '.join(WRITERS)}, not '{which}'")
     if which == "auto":
         from . import llm, nemotron
-        return llm.ask(cfg, "writer", prompt, folder, accept=nemotron.has_json_object)
+        return llm.ask(cfg, "writer", prompt, folder, accept=nemotron.has_json_object, first=provider)
     if which == "nemotron":
         from .nemotron import call_nemotron_writer
         return call_nemotron_writer(cfg, prompt)
@@ -1190,7 +1191,7 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
         note = ""
         for _ in range(int(cfg.ai["retries"]) + 1):
             try:
-                draft = validate(cfg, wl, bucket, sources, call_writer(cfg, prompt + note, folder), pattern, openers)
+                draft = validate(cfg, wl, bucket, sources, call_writer(cfg, prompt + note, folder, str(bucket.get("writer_provider") or "")), pattern, openers)
                 if not draft:
                     last = "the writer skipped the source"
                     break

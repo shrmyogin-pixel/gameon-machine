@@ -130,11 +130,20 @@ def _as_prompt(prompt: str | Callable[[str], str]) -> Callable[[str], str]:
     return prompt if callable(prompt) else (lambda files: prompt)
 
 
+def _prefer(names: list[str], first: str) -> list[str]:
+    """`first` moved to the front when it is in the chain AND ready; a provider that is resting stays where it was."""
+    with _lock:
+        ready = _retry_at.get(first, 0.0) <= time.monotonic()
+    return [first, *(n for n in names if n != first)] if first in names and ready else names
+
+
 def ask(cfg: Config, role: str, prompt: str | Callable[[str], str], folder: Path, images: list | tuple = (),
-        accept: Callable[[str], bool] | None = None) -> str:
+        accept: Callable[[str], bool] | None = None, first: str = "") -> str:
     """The first usable reply from the role's chain. `prompt` is text, or a function of the picture-files text for
     prompts that name their images. Raises EditorError only when every provider failed."""
     names = _ordered(cfg, role, bool(images))
+    if first:                                                 # a per-job preference (movie bucket "writer_provider")
+        names = _prefer(names, first)
     if not names:
         raise EditorError(f"no model can do '{role}'")
     prompt_for, pics = _as_prompt(prompt), list(images)
