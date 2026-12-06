@@ -34,6 +34,7 @@ def add_parsers(sub) -> None:
         p.add_argument("--hook-bank", help="hook bank file (default data/hook_bank.json)")
         p.add_argument("--film", help='this Wikipedia film article only, e.g. "Dunkirk (2017 film)" (needs --bucket)')
         p.add_argument("--remake", action="store_true", help="allow repeating an earlier film / angle (with --film)")
+        p.add_argument("--note", help="a one-off instruction for the script writer, e.g. a retirement farewell angle")
     tts.add_argument("--voice-ref", help="voice sample for cloning (default [movie] voice_ref)")
     batch.add_argument("--max-renders", type=int, choices=[1], default=1, help="always 1 on this PC")
     batch.add_argument("--mute-source", action="store_true", help="source audio is always stripped; accepted for movie.bat")
@@ -78,7 +79,7 @@ def run(cfg: Config, args, log: logging.Logger) -> int:
                 return 2
             ref = expand_path(args.voice_ref) if args.voice_ref else None
             queue = movie.run_tts(cfg, args.count, ref, args.bucket, args.dry_run, args.max_seconds, bank,
-                                  args.film or "", args.remake)
+                                  args.film or "", args.remake, args.note or "")
             for name, why in queue["failed"]:
                 print(f"  NO SHORT for {name}: {why}")
             if args.dry_run:

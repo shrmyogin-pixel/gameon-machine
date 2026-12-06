@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(os.environ.get("MOVIE_VOICE_ROOT", "/workspace/movie-voice"))
-IDLE_MINUTES = float(os.environ.get("IDLE_MINUTES", "20"))
+IDLE_MINUTES = float(os.environ.get("IDLE_MINUTES", "240"))
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 BEAT_SECONDS = 15
 CHUNK_CHARS = 280            # long text is cut off by the model, so it is spoken a few sentences at a time

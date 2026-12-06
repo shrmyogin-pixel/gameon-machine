@@ -7,7 +7,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from clipper import movie, movie_beats, movie_qa, movie_route, pacing, render
+from unittest import mock
+
+from clipper import movie, movie_beats, movie_cli, movie_qa, movie_route, pacing, render
 from clipper.config import PROJECT_ROOT, load_config
 
 WORDS = [(0.1 + i * 0.5, 0.5 + i * 0.5, w) for i, w in enumerate(
@@ -141,6 +143,26 @@ class Routes(unittest.TestCase):
         every = {r["name"]: r for r in movie_route.plan(cfg, have=lambda k: "x")}
         self.assertTrue(every["tmdb+wikidata"]["on"])
         self.assertIn("edge-tts", movie_route.summary(cfg, have=lambda k: None))
+
+
+class HandPicked(unittest.TestCase):
+    """--film articles and --note: how a one-off Short (for example a farewell tribute) is asked for."""
+
+    def test_note_is_a_movie_tts_and_movie_batch_option(self):
+        import argparse
+        parser = argparse.ArgumentParser()
+        movie_cli.add_parsers(parser.add_subparsers(dest="command"))
+        for command in ("movie-tts", "movie-batch"):
+            args = parser.parse_args([command, "--bucket", "actor_spotlight", "--film", "Michael Caine", "--note", "a tribute"])
+            self.assertEqual((args.note, args.film), ("a tribute", "Michael Caine"))
+
+    def test_a_hand_picked_article_with_no_matching_section_gets_a_sample(self):
+        cfg, bucket = load_config(), {"name": "actor_spotlight", "must": "talk"}      # no sections: it normally uses news feeds
+        with mock.patch.object(movie, "wiki_text", return_value="Lead.\n\n== Career ==\nHe acted in many films."):
+            self.assertIsNone(movie.article_source(cfg, bucket, "Michael Caine", {"film": "x"}))
+            source = movie.article_source(cfg, bucket, "Michael Caine", {"film": "x"}, by_hand=True)
+        self.assertIsNotNone(source)
+        self.assertIn("acted in many films", source.text if hasattr(source, "text") else str(source))
 
 
 class Constraints(unittest.TestCase):

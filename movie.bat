@@ -60,10 +60,16 @@ if errorlevel 1 (
     exit /b 3
 )
 
+if not defined DRY_RUN (
+    echo [1b/4] Starting the RunPod worker for voice and render ^(ended automatically; capped in config.toml [runpod]^)...
+    "%PYTHON_EXE%" -m clipper runpod up
+)
+
 echo [2/4] Scripts, source checks and voiceovers, one at a time...
 "%PYTHON_EXE%" -m clipper movie-tts --count %COUNT% --voice-ref "%VOICE_REF%" --max-seconds %MAX_SECONDS% --hook-bank "%HOOK_BANK%" %EXTRA_ARGS%
 if errorlevel 1 (
     echo [ERROR] No voiceover was made.
+    if not defined DRY_RUN "%PYTHON_EXE%" -m clipper runpod down
     exit /b 4
 )
 if defined DRY_RUN (
@@ -75,8 +81,12 @@ echo [3/4] Rendering at below-normal priority...
 start "movie-render" /B /WAIT /BELOWNORMAL "%PYTHON_EXE%" -m clipper movie-batch --count %COUNT% --max-renders 1 --max-seconds %MAX_SECONDS% --mute-source --autopost-false --hook-bank "%HOOK_BANK%" %EXTRA_ARGS%
 if errorlevel 1 (
     echo [ERROR] No Short was rendered.
+    "%PYTHON_EXE%" -m clipper runpod down
     exit /b 5
 )
+
+echo Ending the RunPod worker...
+"%PYTHON_EXE%" -m clipper runpod down
 
 echo [4/4] Checking the batch...
 "%PYTHON_EXE%" -m clipper movie-qa --latest %COUNT%

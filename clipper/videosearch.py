@@ -19,6 +19,7 @@ import logging
 import re
 import shutil
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -40,6 +41,7 @@ BLOCKED_DESCRIPTORS = {2, 3, 4}    # Steam: frequent violence / gore, adult-only
 WARN_DESCRIPTORS = BLOCKED_DESCRIPTORS | {1}      # dashboard warning: also "some nudity or sexual content"
 STEAM = "https://store.steampowered.com/api/"
 TRAILERS_PER_GAME = 4
+DOWNLOAD_WORKERS = 3                 # most videos downloaded at the same time (a hard ceiling; [news] download_workers may lower it)
 YT_RESULTS, YT_DOWNLOADS = 8, 4    # search hits looked at per query; videos downloaded per Short
 YT_MIN_S, YT_MAX_S = 20, 1200
 YT_MAX_BYTES = 300_000_000
@@ -508,7 +510,10 @@ def clips_from(cfg, video: dict, folder: Path, want: int, first_n: int, seen: li
         if video["source"] == "own":
             local = Path(video["url"])
         elif video["source"] in ("youtube", "dailymotion"):
-            local = download_youtube(video["url"], folder, any_site=video["source"] != "youtube")
+            if "_download" in video:                           # fetched ahead, in parallel (see fetch_clips)
+                local = video["_download"].result()
+            else:
+                local = download_youtube(video["url"], folder, any_site=video["source"] != "youtube")
             if local is None:
                 return []
         src = str(local) if local else video["url"]
@@ -542,8 +547,8 @@ def clips_from(cfg, video: dict, folder: Path, want: int, first_n: int, seen: li
         log.info("video search: unusable video (%s: %s)", type(exc).__name__, str(exc)[:120])
         return []
     finally:
-        for leftover in [*folder.glob("source_*"), *folder.glob("trial_*")]:      # downloads, partial ones too
-            leftover.unlink(missing_ok=True)
+        for leftover in [*([local] if local and video["source"] != "own" else []), *folder.glob("trial_*")]:
+            leftover.unlink(missing_ok=True)                   # this video's download and its trial cuts
 
 
 def fetch_clips(cfg, subjects: list[str], folder: Path, own_root: Path, need: int = 5, timeout: float = 15.0,
@@ -557,6 +562,27 @@ def fetch_clips(cfg, subjects: list[str], folder: Path, own_root: Path, need: in
     kind="movie": own recordings and YouTube only, from the `official` studio channels (never a game store).
 
     -> [{'file', 'url', 'source', 'credit'}]. Never raises."""
+    workers = max(1, min(DOWNLOAD_WORKERS, int((cfg.news.get("download_workers", DOWNLOAD_WORKERS)) if cfg is not None else 1)))
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
+        return _fetch_clips(cfg, pool, subjects, folder, own_root, need, timeout, kind, exclude, youtube, seen, official,
+                            unwanted, confirm, year, open_accounts, accounts)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)        # downloads still running finish; the rest never start
+        for leftover in folder.glob("source_*"):             # partial or unused downloads
+            leftover.unlink(missing_ok=True)
+
+
+def _prefetch(pool, folder: Path, videos: list[dict], confirm) -> None:
+    """Start downloading the candidate videos now (at most the pool's workers at once) so the first one is ready while
+    the next ones are still coming; clips_from then reads each result in the same order as before."""
+    for video in videos:
+        if video["source"] in ("youtube", "dailymotion") and (not confirm or confirm(video)):
+            video["_download"] = pool.submit(download_youtube, video["url"], folder, video["source"] != "youtube")
+
+
+def _fetch_clips(cfg, pool, subjects, folder, own_root, need, timeout, kind, exclude, youtube, seen, official, unwanted,
+                 confirm, year, open_accounts, accounts) -> list[dict]:
     downloads = YT_DOWNLOADS + (3 if seen else 0)          # some sources may have nothing new left
     official_only = bool(cfg is not None and cfg.news.get("official_only", True))
     movie = kind == "movie"                                # a film title may be made of everyday words
@@ -578,7 +604,9 @@ def fetch_clips(cfg, subjects: list[str], folder: Path, own_root: Path, need: in
                    lambda: [] if movie else steam_sources(topic, timeout),
                    lambda: [] if official_only or movie else commons_sources(topic, timeout)]
         for find in sources:
-            for video in find():
+            found = find()
+            _prefetch(pool, folder, found, confirm)
+            for video in found:
                 if len(kept) >= need:
                     return kept
                 third = sum(bool(c.get("third_party")) for c in kept)

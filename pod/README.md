@@ -48,3 +48,14 @@ Scripts, footage, QA and the review dashboard stay on this PC. A Pod can do two 
 Per render: that Short's clips and stills, voiceover, music track, watermark, captions, the FFmpeg command and four
 Windows font files the captions use (Impact, Segoe UI Black, Arial). They are deleted from the volume after the render.
 Per voiceover: your voice sample and the script, also deleted afterwards.
+
+
+## Automatic session (movie.bat)
+`movie.bat` now runs `python -m clipper runpod up` before the voiceovers and `runpod down` when the batch ends. `up`
+creates a fresh Pod on volume `kvrb8z9iat` (GPU list in `config.toml [runpod] gpus`, tried in order), starts
+`start_worker.sh` inside it, waits for the heartbeat and replaces a host that has no NVENC (up to 3 hosts). `down`
+terminates it and reads it back; the volume (voice engine, model) is kept. A detached watchdog (`runpod watch`) also ends
+the Pod at `max_minutes` (90) or `max_usd` (2.00), or when the worker is silent for 12 minutes, even if movie.bat dies.
+Only the Pod recorded in `data/runpod_session.json` is ever terminated; a worker you start by hand is used and left alone.
+`runpod status` shows the session; `runpod down` ends it by hand; `[runpod] auto = false` turns it off.
+If the PC itself is off, nothing local can end the Pod: `runpod check` and the console are the last resort.

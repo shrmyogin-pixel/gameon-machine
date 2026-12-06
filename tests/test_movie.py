@@ -52,7 +52,9 @@ class MovieBat(unittest.TestCase):
                               env={**os.environ, "MOVIE_PYTHON": sys.executable, **env})
         log = root / "calls.log"
         lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-        self.calls = [json.loads(ln[6:ln.rindex(" ")]) for ln in lines if ln.startswith("start ")]
+        every = [json.loads(ln[6:ln.rindex(" ")]) for ln in lines if ln.startswith("start ")]
+        self.calls = [c for c in every if c[0] != "runpod"]
+        self.pod = [c[1] for c in every if c[0] == "runpod"]               # the Pod session: "up" ... "down"
         self.priority = {json.loads(ln[6:ln.rindex(" ")])[0]: int(ln.rsplit(" ", 1)[1]) for ln in lines
                          if ln.startswith("start ")}
         self.lines = lines
@@ -78,6 +80,7 @@ class MovieBat(unittest.TestCase):
         self.assertIn("--mute-source", batch)
         self.assertIn("--autopost-false", batch)
         self.assertEqual(self.priority["movie-batch"], 0x4000)                  # BELOW_NORMAL_PRIORITY_CLASS
+        self.assertEqual(self.pod, ["up", "down"])                              # the Pod only lives for this batch
 
     def test_counts(self):
         for args, want in ((["9"], "9"), (["10"], "10"), (["25"], "25"), (["30"], "30"), (["all"], "19"), (["FULL"], "19"), (["5"], "5")):
@@ -111,12 +114,15 @@ class MovieBat(unittest.TestCase):
         self.assertEqual(self.run_bat("--dry-run"), 0)
         self.assertEqual([c[0] for c in self.calls], ["doctor", "movie-tts"])
         self.assertIn("--dry-run", self.calls[1])
+        self.assertEqual(self.pod, [])                                          # a dry run never starts a Pod
 
     def test_a_failed_step_stops_the_run(self):
         self.assertEqual(self.run_bat(FAIL_MOVIE_TTS="1"), 4)
         self.assertEqual([c[0] for c in self.calls], ["doctor", "movie-tts"])
+        self.assertEqual(self.pod, ["up", "down"])                               # a failure still ends the Pod
         self.assertEqual(self.run_bat(FAIL_MOVIE_BATCH="1"), 5)          # /WAIT: the render's exit code is seen
         self.assertNotIn("movie-qa", [c[0] for c in self.calls])
+        self.assertEqual(self.pod, ["up", "down"])
 
 
 class CommandLine(unittest.TestCase):

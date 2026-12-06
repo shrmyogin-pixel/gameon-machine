@@ -54,6 +54,12 @@ launch_mode = false         # true = channel-launch mode: use launch_min_score i
 launch_min_score = 4
 timeout_seconds = 240       # per Claude call
 retries = 1                 # extra attempts when the reply is not valid JSON / exit code != 0
+writer = "auto"             # claude -> nemotron -> gemini -> openrouter(free); see clipper/llm.py
+                            # see clipper/nemotron.py). All checks after the writer apply to both, unchanged.
+prescreen = false           # true = Nemotron Nano skips a source that clearly breaks --note before the writer reads it
+                            # (only runs when --note is given; fails open; see clipper/prescreen.py)
+vetter = "gemini"           # Gemini first (about 12 s), Claude if it fails
+                            # needs GEMINI_API_KEY and a working GEMINI_VISION_MODEL in .env; any failure falls back to Claude)
 
 [render]
 max_renders = 1             # video renders running at the same time (1 keeps the PC usable)
@@ -91,6 +97,7 @@ voice_ref = "voices/my_voice.wav"    # your voice sample (kept out of git)
 # RunPod GPU cloning: see pod/README.md for the line to put here.
 voice_clone_command = ['.venv\Scripts\python.exe', "-m", "clipper", "runpod", "voice", "--ref", "{ref}", "--text-file", "{text_file}", "--out", "{out}"]
 voice_clone_timeout = 900
+# writer_attempts = 3                # sources the writer is shown per slot (default 3; critic_consensus and talk_of_town get 5 unless this is set)
 # Where the final movie render runs: "local" (this PC, h264_qsv) or "runpod" (NVENC on your Pod while
 # pod/voice_worker.py is running there, otherwise this PC at once). One render at a time either way.
 render_on = "runpod"
@@ -101,6 +108,18 @@ script_min_words = 105               # about 40-52 seconds spoken; a movie Short
 script_max_words = 135
 
 # ---- Breaking News Engine: python -m clipper news (feeds come from the [[feeds]] list below) ----
+# ---- RunPod batch Pod: movie.bat creates it, runs voice + NVENC render inside it, then terminates it ----
+# Whichever cap is hit first ends the Pod (a separate watchdog process enforces them; RunPod's own stop-after never worked).
+[runpod]
+auto = true                  # false = never create a Pod (start one by hand, or work locally)
+max_minutes = 90             # hard runtime cap per batch
+max_usd = 2.00               # hard spend cap per batch
+gpus = ["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 5090", "NVIDIA L4"]   # tried in this order; only types stocked in EU-RO-1 (the volume)
+
+# ---- Model router (clipper/llm.py): ordered fallbacks per job; OpenRouter is FREE models only ----
+[llm]
+api_timeout = 90             # seconds one model call may take before the next model is tried
+
 [news]
 hours = 12                         # only stories newer than this
 gta_hours = 48                     # gta.bat / news --only-gta look back further: there are fewer GTA stories

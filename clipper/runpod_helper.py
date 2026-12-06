@@ -8,7 +8,8 @@ look for the worker's heartbeat on the volume, so with no Pod nothing waits: edg
 with rclone, waits for pod/voice_worker.py (running on a GPU Pod YOU start and stop) to answer, downloads the .wav and
 removes the job's files. If anything fails, movie-tts falls back to edge-tts.
 
-This file never creates, starts, stops or deletes a Pod or volume: nothing here starts billing.
+This file never creates, starts, stops or deletes a Pod or volume: nothing here starts billing. (pod_session.py does,
+and only for the batch Pod it created itself; see its docstring.)
 Settings come from .env (never printed, never put on a command line):
     RUNPOD_API_KEY, RUNPOD_S3_ACCESS_KEY, RUNPOD_S3_SECRET_KEY, RUNPOD_VOLUME_ID, RUNPOD_DATACENTER
 """
@@ -333,6 +334,17 @@ def run(args) -> int:
             return check()
         if args.action == "push-worker":
             return push_worker()
+        if args.action in ("up", "down", "status", "watch"):
+            from . import pod_session
+            from .config import load_config
+            cfg = load_config()
+            if args.action == "up":
+                return pod_session.up(cfg)
+            if args.action == "down":
+                return 0 if pod_session.down(cfg) else 1
+            if args.action == "watch":
+                return pod_session.watch(cfg)
+            return pod_session.status(cfg)
         if not (args.ref and args.text_file and args.out):
             print("runpod voice needs --ref, --text-file and --out")
             return 2

@@ -529,13 +529,15 @@ def bucket_body(bucket: dict, text: str) -> str:
     return pick_sections(text, wanted)
 
 
-def article_source(cfg: Config, bucket: dict, article: str, signals: dict) -> Source | None:
+def article_source(cfg: Config, bucket: dict, article: str, signals: dict, by_hand: bool = False) -> Source | None:
     try:
         text = wiki_text(article, float(cfg.news["image_timeout"]))
     except Exception as exc:
         log.warning("movie: no Wikipedia text for %s (%s)", article, type(exc).__name__)
         return None
     body = bucket_body(bucket, text)
+    if not body and by_hand:                                   # an article chosen with --film that names none of the bucket's
+        body = sampled_sections(text)                          # sections (a person's page for actor_spotlight): a fair sample
     if not body:
         return None
     film = subject_name(article) if bucket.get("subject") else film_name(article)
@@ -556,7 +558,7 @@ def source_sets(cfg: Config, wl: dict, bucket: dict, radar: dict, film: str = ""
             parts = movie_trends.score_parts({"views": views}, datetime.now(timezone.utc))
             signals.update(velocity=parts["velocity"], recency=parts["recency"], buzz=parts["buzz"],
                            why=f"chosen by hand; {parts['views_per_day']:,} Wikipedia views a day")
-        source = article_source(cfg, bucket, film, signals)
+        source = article_source(cfg, bucket, film, signals, by_hand=True)
         if source:
             yield [source]
         return
@@ -1284,8 +1286,10 @@ def replacement(cfg: Config, wl: dict, name: str, queue: dict, label: str, max_s
 
 
 def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[str] | None = None, dry_run: bool = False,
-            max_seconds: float = MAX_SECONDS, bank_file: Path | None = None, film: str = "", remake: bool = False) -> dict:
-    """Scripts and voiceovers for every slot, one after another. -> {'items': [...], 'failed': [(bucket, why)]}."""
+            max_seconds: float = MAX_SECONDS, bank_file: Path | None = None, film: str = "", remake: bool = False,
+            note: str = "") -> dict:
+    """Scripts and voiceovers for every slot, one after another. -> {'items': [...], 'failed': [(bucket, why)]}.
+    `note`: a one-off instruction for the writer ("this Short is a retirement farewell for ..."), added to its prompt."""
     wl = load_watchlist()
     order = list({b["name"]: b for b in plan_slots(wl["buckets"], MAX_COUNT, only)}.values())   # each bucket once
     if not only and not film:                                # review decides who goes first (movie_learn)
@@ -1310,6 +1314,9 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
     if film and len(slots) != 1:
         raise MovieError("--film needs exactly one --bucket")
     radar = current_radar(cfg, wl)
+    if note.strip():                                           # only for this run; the facts still come from the sources
+        extra = "EDITOR'S NOTE FOR THIS SHORT: " + " ".join(note.split())[:600]
+        radar = {**radar, "notes": (str(radar.get("notes", "")) + "\n" + extra).strip()}
     past = history(cfg)
     openers: list[str] = []
     target, made, n, turn = len(slots), 0, 0, 0
