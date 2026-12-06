@@ -95,26 +95,72 @@ def parse(reply: str, count: int) -> dict[int, str]:
     return out
 
 
+VETTERS = ("claude", "gemini", "ensemble")
+
+
+def _readable(count: int):
+    def ok(reply: str) -> bool:
+        try:
+            parse(reply, count)
+            return True
+        except ValueError:
+            return False
+    return ok
+
+
+def verdict_for(cfg: Config, prompt_for, sheets: list[Path], folder: Path, count: int) -> dict[int, str]:
+    """{tile number from 1: reason} from the reviewer(s). `[ai] vetter`:
+      "claude"    headless Claude only (the original behaviour, 100+ s)
+      "gemini"    the router's picture chain: Gemini (about 12-17 s), then Claude if Gemini is down or unreadable
+      "ensemble"  Gemini AND Claude at once; a tile is refused if EITHER flags it (Claude's eye for repeats plus Gemini's
+                  speed and its catches; never slower than Claude alone). One reviewer failing still gives a verdict.
+    Whoever answers, parse() and the never-count-a-failure-as-a-pass rule in vet() are the same. Raises when nobody gave a
+    readable verdict."""
+    mode = str(cfg.ai.get("vetter", "claude")).strip().lower()
+    if mode not in VETTERS:
+        raise ValueError(f"[ai] vetter must be one of {', '.join(VETTERS)}, not '{mode}'")
+    if mode == "claude":
+        from .editor import call_claude
+        return parse(call_claude(cfg, prompt_for(", ".join(str(p.resolve()) for p in sheets)), folder), count)
+    from . import llm
+    if mode == "gemini":
+        return parse(llm.ask(cfg, "vet", prompt_for, folder, images=sheets, accept=_readable(count)), count)
+    merged: dict[int, str] = {}
+    readable = 0
+    for name, reply in llm.ask_all(cfg, "vet", prompt_for, folder, images=sheets):
+        try:
+            found = parse(reply, count)
+        except ValueError as exc:
+            log.warning("movie: %s frame check was unreadable (%s)", name, str(exc)[:60])
+            continue
+        readable += 1
+        for n, why in found.items():
+            merged.setdefault(n, why)
+    if not readable:
+        raise ValueError("no reviewer gave a readable verdict")
+    return merged
+
+
 def vet(cfg: Config, films: list, year: str, about: str, paths: list, folder: Path,
         kept: list | tuple = ()) -> dict[int, str] | None:
     """{index into `paths`: why it must not be shown}, or None when the check could not be done. `kept` are pictures
     already accepted: they are numbered first, only so that `paths` repeating one of them are refused."""
     if not paths:
         return {}
-    from .editor import call_claude
     made: list[Path] = []
     try:
         everything, before = [*kept, *paths], len(kept)
         made = sheets(everything, folder, before)
         if not made:
             return None
-        prompt = PROMPT.format(files=", ".join(str(p.resolve()) for p in made), films=", ".join(films),
-                               year=f" ({year})" if year else "", about=" ".join(about.split())[:700],
-                               kept=(f"Numbers 1-{before} are already accepted: never list them; compare the others with them.\n"
-                                     if before else ""))
+        def prompt_for(files: str) -> str:
+            return PROMPT.format(files=files, films=", ".join(films),
+                                 year=f" ({year})" if year else "", about=" ".join(about.split())[:700],
+                                 kept=(f"Numbers 1-{before} are already accepted: never list them; compare the others with them.\n"
+                                       if before else ""))
         for attempt in range(int(cfg.ai["retries"]) + 1):
             try:
-                verdict = parse(call_claude(cfg, prompt, folder), len(everything))
+                verdict = verdict_for(cfg, prompt_for, made, folder, len(everything))
                 return {n - before: why for n, why in verdict.items() if n >= before}
             except Exception as exc:
                 log.warning("movie: frame check attempt %d failed: %s", attempt + 1, str(exc)[:200])

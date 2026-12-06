@@ -954,6 +954,24 @@ def note_no_footage(cfg: Config, film: str) -> None:
     write_json(path, {**rows, key: datetime.now(timezone.utc).isoformat()})
 
 
+WRITERS = ("claude", "nemotron", "auto")
+
+
+def call_writer(cfg: Config, prompt: str, folder: Path) -> str:
+    """The script writer's reply text for `prompt`. `[ai] writer`: "claude" (headless Claude only), "nemotron" (Nemotron
+    only) or "auto" (the router: Claude, then Nemotron, then Gemini, skipping any that is down or gives no JSON; see
+    llm.py). Whoever answers, the reply goes through validate() and every check after it, unchanged."""
+    which = str(cfg.ai.get("writer", "claude")).strip().lower()
+    if which not in WRITERS:
+        raise MovieError(f"[ai] writer must be one of {', '.join(WRITERS)}, not '{which}'")
+    if which == "auto":
+        from . import llm, nemotron
+        return llm.ask(cfg, "writer", prompt, folder, accept=nemotron.has_json_object)
+    if which == "nemotron":
+        from .nemotron import call_nemotron_writer
+        return call_nemotron_writer(cfg, prompt)
+    from .editor import call_claude
+    return call_claude(cfg, prompt, folder)
 
 
 def attempts_for(cfg: Config, name: str) -> int:
@@ -983,7 +1001,8 @@ def angle_repeat_note(past: list[dict], angle: str) -> str:
 def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: list[str], radar: dict | None = None,
                 past: list | None = None, film: str = "", remake: bool = False) -> Draft:
     """The strongest candidate that is not a repeat and gives a script passing every check. Raises MovieError."""
-    from .editor import EditorError, call_claude
+    from .editor import EditorError
+    from . import prescreen
     folder = work_dir(cfg)
     folder.mkdir(parents=True, exist_ok=True)
     radar = radar or {"films": []}
@@ -1016,6 +1035,10 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
             log.info("movie: %s: %s: %s", name, first.title[:60], gap)
             last = gap
             continue
+        if skip := prescreen.off_note(cfg, str(radar.get("notes", "")), sources):      # off unless [ai] prescreen = true
+            log.info("movie: %s: %s: %s", name, first.title[:60], skip)
+            last = skip
+            continue
         tried += 1
         covered = "" if name == "announcements_roundup" else earlier_note(past, about)
         if bucket.get("subject"):                      # a director or role: the writer picks the film, so tell it which are used
@@ -1026,7 +1049,7 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
         note = ""
         for _ in range(int(cfg.ai["retries"]) + 1):
             try:
-                draft = validate(cfg, wl, bucket, sources, call_claude(cfg, prompt + note, folder), pattern, openers)
+                draft = validate(cfg, wl, bucket, sources, call_writer(cfg, prompt + note, folder), pattern, openers)
                 if not draft:
                     last = "the writer skipped the source"
                     break
