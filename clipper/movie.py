@@ -495,7 +495,7 @@ def remember(cfg: Config, draft: Draft) -> None:
 
 # ------------------------------------------------------------------ sources
 def film_name(article: str) -> str:
-    return re.sub(r"\s*\([^)]*film\)\s*$|\s*\(film\)\s*$", "", article).strip()
+    return re.sub(r"\s*\([^)]*(?:film|franchise)[^)]*\)\s*$", "", article).strip()      # "(2017 film)", "(film series)", "(franchise)"
 
 
 def release_year(source: Source) -> str:

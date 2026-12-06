@@ -932,6 +932,12 @@ class SourceChecks(unittest.TestCase):
         self.assertLessEqual(len(draft.script.split()), longest)
         self.assertTrue(draft.script.rstrip().endswith("..."))        # the closing lead-in survives, so the loop still closes
 
+    def test_a_franchise_is_searched_by_its_name_not_its_wikipedia_title(self):
+        for article, name in (("X-Men (film series)", "X-Men"), ("Harry Potter (film series)", "Harry Potter"),
+                              ("Star Wars (franchise)", "Star Wars"), ("Dunkirk (2017 film)", "Dunkirk"), ("Joker (film)", "Joker"),
+                              ("Fast & Furious", "Fast & Furious"), ("Dune (TV series)", "Dune (TV series)")):
+            self.assertEqual(movie.film_name(article), name)
+
     def test_a_film_may_be_named_by_its_subtitle_or_its_main_title(self):
         self.assertEqual(movie.title_variants("Spider-Man: Brand New Day"), ["Spider-Man: Brand New Day", "Spider-Man", "Brand New Day"])
         self.assertEqual(movie.title_variants("Dune: Part Three"), ["Dune: Part Three", "Dune"])      # "Part Three" alone never counts
