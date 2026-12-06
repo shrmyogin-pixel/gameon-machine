@@ -236,7 +236,7 @@ def youtube_sources(topic: str, kind: str, exclude: str = "", official: set | No
             for e in ranked]
 
 
-SIGN_IN = re.compile(r"sign in|bageb|log ?in|private video|members[- ]only|video unavailable", re.I)
+SIGN_IN = re.compile(r"sign in|\bage\b|log ?in|private video|members[- ]only|video unavailable", re.I)
 _refused: set[str] = set()            # videos that need a sign-in (age gate, private, members): never tried twice per run
 
 
