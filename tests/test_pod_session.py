@@ -28,6 +28,15 @@ class CapTests(unittest.TestCase):
         self.assertIn("silent", ps.over_limits(STATE, 1000 + 30 * 60, 1000 + 10 * 60))
 
 
+class GpuOrderTests(unittest.TestCase):
+    def test_l4_is_asked_first_and_a_type_without_nvenc_goes_last(self):
+        gpus = ps.DEFAULTS["gpus"]
+        self.assertEqual(gpus[0], "NVIDIA L4")
+        self.assertEqual(ps.gpu_order(gpus, []), gpus)
+        self.assertEqual(ps.gpu_order(gpus, ["NVIDIA L4"]), gpus[1:] + ["NVIDIA L4"])
+        self.assertEqual(ps.gpu_order(gpus, ["NVIDIA L4", "NVIDIA GeForce RTX 5090"])[0], "NVIDIA GeForce RTX 4090")
+
+
 class BodyTests(unittest.TestCase):
     def test_body_mounts_the_volume_and_starts_the_worker(self):
         b = ps.pod_body(ps.DEFAULTS, "NVIDIA GeForce RTX 4090", "vol1", "EU-RO-1", "1204-0900")

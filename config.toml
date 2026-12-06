@@ -116,7 +116,7 @@ script_max_words = 135
 auto = true                  # false = never create a Pod (start one by hand, or work locally)
 max_minutes = 90             # hard runtime cap per batch
 max_usd = 2.00               # hard spend cap per batch
-gpus = ["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 5090", "NVIDIA L4"]   # tried in this order; only types stocked in EU-RO-1 (the volume)
+gpus = ["NVIDIA L4", "NVIDIA GeForce RTX 5090", "NVIDIA GeForce RTX 4090"]   # tried in this order (L4 first: the 4090 host had no NVENC on 6 Dec); a type that gave no NVENC goes last on the retry; only types stocked in EU-RO-1 (the volume)
 
 # ---- Model router (clipper/llm.py): ordered fallbacks per job; OpenRouter is FREE models only ----
 [llm]

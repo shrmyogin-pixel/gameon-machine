@@ -40,7 +40,7 @@ log = logging.getLogger("clipper")
 
 DEFAULTS = {
     "auto": True,
-    "gpus": ["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 5090", "NVIDIA L4"],      # the ones in EU-RO-1, where the volume is
+    "gpus": ["NVIDIA L4", "NVIDIA GeForce RTX 5090", "NVIDIA GeForce RTX 4090"],      # the ones in EU-RO-1, where the volume is
     "image": "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",
     "disk_gb": 30,
     "max_minutes": 90,
@@ -151,8 +151,9 @@ def up(cfg: Config) -> int:
     stamp = datetime.now().strftime("%m%d-%H%M")
     deadline_cap = time.time() + float(s["max_minutes"]) * 60
     kept: dict | None = None               # a worker that has voice but no NVENC: kept while a better host is looked for
+    no_nvenc: list[str] = []               # GPU types whose host gave no NVENC: the next attempt tries another type first
     for attempt in range(int(s["nvenc_attempts"])):
-        pod = place(s, key, v, stamp)
+        pod = place(s, key, v, stamp, no_nvenc)
         if pod is None:
             break
         state = {"pod_id": pod["id"], "created": time.time(), "cost_per_hr": float(pod.get("cost") or 1.0),
@@ -185,6 +186,7 @@ def up(cfg: Config) -> int:
             terminate(key, pod["id"])
         else:
             kept = state
+        no_nvenc.append(state["gpu"])
         print("runpod: this host has no NVENC; looking for another (the voice worker stays until one is found)")
     if kept:
         print("runpod: no NVENC host found; keeping the voice worker, the render runs on this PC")
@@ -194,9 +196,14 @@ def up(cfg: Config) -> int:
     return 1
 
 
-def place(s: dict, key: str, v: dict, stamp: str) -> dict | None:
+def gpu_order(gpus: list[str], no_nvenc: list[str]) -> list[str]:
+    """The configured order, with the types whose host gave no NVENC moved to the back (a different type, then a new host)."""
+    return [g for g in gpus if g not in no_nvenc] + [g for g in gpus if g in no_nvenc]
+
+
+def place(s: dict, key: str, v: dict, stamp: str, no_nvenc: list[str] | None = None) -> dict | None:
     """Create a Pod on the first GPU type in the list that can be placed (a new host each time)."""
-    for gpu in s["gpus"]:
+    for gpu in gpu_order(list(s["gpus"]), no_nvenc or []):
         try:
             pod = api("POST", "/pods", key, pod_body(s, gpu, v["RUNPOD_VOLUME_ID"], v["RUNPOD_DATACENTER"], stamp))
             if pod.get("id"):
