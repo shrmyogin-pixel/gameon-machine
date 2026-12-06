@@ -138,10 +138,18 @@ class WriterGate(unittest.TestCase):
                 movie.write_draft(cfg, wl, {"name": "practical_stunts"}, {"pattern": "p", "id": "i"}, [], {"films": []}, [], film)
         return len(writer), noted, prep.call_count
 
-    def test_a_film_that_cannot_be_illustrated_costs_no_writer_call(self):
-        calls, noted, prepared = self.run_draft(enough=False)
-        self.assertEqual((calls, prepared), (0, 1))
+    def test_a_film_that_cannot_be_illustrated_is_noted_and_checked_once(self):
+        calls, noted, prepared = self.run_draft(enough=False)         # the check runs beside the writer
+        self.assertEqual(prepared, 1)
         self.assertEqual(noted, ["Dunkirk"])                          # and is passed over for the next day
+
+    def test_a_good_script_for_a_film_without_footage_is_dropped(self):
+        cfg = SimpleNamespace(raw={"movie": {"visuals_first": True}}, ai={"retries": 0}, news={"image_timeout": 5})
+        draft = SimpleNamespace(films=["Dunkirk"], hook="h", sources=[], year="2017", verified={}, score=1.0)
+        with mock.patch.object(movie, "source_sets", side_effect=lambda *a, **k: iter([[source()]])),                 mock.patch.object(movie, "verify_film", return_value={}),                 mock.patch.object(movie, "without_footage", return_value=set()),                 mock.patch.object(movie, "source_gap", return_value=""),                 mock.patch.object(movie, "duplicate_of", return_value=""),                 mock.patch.object(movie, "work_dir", return_value=Path(tempfile.gettempdir())),                 mock.patch.object(movie, "remember_skip"), mock.patch.object(movie, "recently_skipped", return_value=False),                 mock.patch.object(movie, "note_no_footage"), mock.patch.object(movie, "build_prompt", return_value="p"),                 mock.patch.object(movie, "call_writer", return_value="{}"), mock.patch.object(movie, "validate", return_value=draft),                 mock.patch.object(movie_batch, "prepare_visuals", return_value=(False, "only 1 clip")):
+            with self.assertRaisesRegex(MovieError, "only 1 clip"):
+                movie.write_draft(cfg, {"settings": {"film_repeat_days": 0}}, {"name": "practical_stunts"},
+                                  {"pattern": "p", "id": "i"}, [], {"films": []}, [], "")
 
     def test_a_film_with_enough_footage_goes_to_the_writer(self):
         calls, noted, _ = self.run_draft(enough=True)

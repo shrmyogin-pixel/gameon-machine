@@ -61,8 +61,8 @@ if errorlevel 1 (
 )
 
 if not defined DRY_RUN (
-    echo [1b/4] Starting the RunPod worker for voice and render ^(ended automatically; capped in config.toml [runpod]^)...
-    "%PYTHON_EXE%" -m clipper runpod up
+    rem the pod is started by movie-tts once every script is written: its 90-minute cap then covers voices and renders only
+    set "MOVIE_POD_AFTER_SCRIPTS=1"
 )
 
 echo [2/4] Scripts, source checks and voiceovers, one at a time...

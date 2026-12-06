@@ -88,7 +88,7 @@ class MovieBat(unittest.TestCase):
         self.assertIn("--mute-source", batch)
         self.assertIn("--autopost-false", batch)
         self.assertEqual(self.priority["movie-batch"], 0x4000)                  # BELOW_NORMAL_PRIORITY_CLASS
-        self.assertEqual(self.pod, ["up", "down"])                              # the Pod only lives for this batch
+        self.assertEqual(self.pod, ["down"])                                    # movie-tts starts the Pod once the scripts are written (MOVIE_POD_AFTER_SCRIPTS); the batch ends it
 
     def test_counts(self):
         for args, want in ((["9"], "9"), (["10"], "10"), (["25"], "25"), (["30"], "30"), (["all"], "30"), (["FULL"], "30"), (["5"], "5")):
@@ -127,10 +127,10 @@ class MovieBat(unittest.TestCase):
     def test_a_failed_step_stops_the_run(self):
         self.assertEqual(self.run_bat(FAIL_MOVIE_TTS="1"), 4)
         self.assertEqual([c[0] for c in self.calls], ["doctor", "movie-tts"])
-        self.assertEqual(self.pod, ["up", "down"])                               # a failure still ends the Pod
+        self.assertEqual(self.pod, ["down"])                                     # a failure still ends the Pod
         self.assertEqual(self.run_bat(FAIL_MOVIE_BATCH="1"), 5)          # /WAIT: the render's exit code is seen
         self.assertNotIn("movie-qa", [c[0] for c in self.calls])
-        self.assertEqual(self.pod, ["up", "down"])
+        self.assertEqual(self.pod, ["down"])
 
 
 class CommandLine(unittest.TestCase):
@@ -915,6 +915,22 @@ class SourceChecks(unittest.TestCase):
         draft = movie.validate(cfg, wl, {"name": "micro_essay", "badge": "FILM CRAFT"}, [source], reply, {"id": "p"}, [])
         self.assertTrue(draft.script.endswith("night shoot and exactly why..."), draft.script)
         self.assertLessEqual(len(draft.script.split("Patience. ")[-1].split()) if "Patience. " in draft.script else 12, 12)
+
+    def test_a_script_a_little_over_the_limit_is_trimmed_not_rejected(self):
+        cfg, wl = load_config(), movie.load_watchlist()
+        film = "Dunkirk"
+        source = movie.Source(1, "Variety", film, "https://variety.com/x", f"{film} opens in July.", None, "")
+        middle = ["Dunkirk used real ships and real planes on the beach every day of the shoot, which is rare."] * 8
+        body = " ".join(middle) + " And that is exactly why..."
+        reply = json.dumps({"films": [film], "hooks": ["Dunkirk hid a ticking clock in its score"] * 5, "hook_pattern": "p",
+                            "script_body": body, "headline": "Dunkirk hid a clock in its score", "title": "Dunkirk hid a clock in its score", "description": "d",
+                            "tags": ["a"] * 8, "hashtags": [], "score": 7})
+        longest = int(movie.settings(cfg)["script_max_words"])
+        total = 7 + len(body.split())
+        self.assertTrue(longest < total <= longest + movie.OVER_TRIM_WORDS, (total, longest))
+        draft = movie.validate(cfg, wl, {"name": "talk_of_town", "badge": "X"}, [source], reply, {"id": "p"}, [])
+        self.assertLessEqual(len(draft.script.split()), longest)
+        self.assertTrue(draft.script.rstrip().endswith("..."))        # the closing lead-in survives, so the loop still closes
 
     def test_a_film_may_be_named_by_its_subtitle_or_its_main_title(self):
         self.assertEqual(movie.title_variants("Spider-Man: Brand New Day"), ["Spider-Man: Brand New Day", "Spider-Man", "Brand New Day"])

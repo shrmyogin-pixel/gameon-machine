@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import urllib.parse
@@ -225,6 +226,7 @@ DRY = re.compile(r"\bis (?:a|an) (?:\d{4}|american|british|indian|korean|japanes
 
 
 HOOK_MAX_WORDS = 9
+OVER_TRIM_WORDS = 22                # a script up to this many words over the limit is trimmed instead of rejected
 HOOK_MIN_WORDS = 5
 TARGET_MIN_WORDS, TARGET_MAX_WORDS = 115, 128    # what the writer aims for (hook + script_body); 105-135 is still accepted
 CLOSING_MAX_WORDS = 12
@@ -1121,6 +1123,14 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
         if not LOOP_END.search(body):
             raise MovieError("the closing line must be at most 12 words and end on ...")
     words = chosen.words + len(body.split())
+    longest = int(s["script_max_words"])
+    if longest < words <= longest + OVER_TRIM_WORDS:          # a sentence or two too long: the last middle sentences go, not the script
+        parts = re.split(r"(?<=[.!?])\s+", body.strip())
+        while words > longest and len(parts) > 4:
+            words -= len(parts[-2].split())
+            del parts[-2]                                      # the closing lead-in stays, so the loop still closes
+        body = " ".join(parts)
+        words = chosen.words + len(body.split())
     if not int(s["script_min_words"]) <= words <= int(s["script_max_words"]):
         raise MovieError(f"hook + script_body must be {s['script_min_words']}-{s['script_max_words']} words, got {words}; "
                          f"aim for {TARGET_MIN_WORDS}-{TARGET_MAX_WORDS} "
@@ -1301,6 +1311,23 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
     days = int(wl["settings"].get("film_repeat_days", 0))
     tried, last = 0, "no trending, suitable source found"
     bare = set() if film or name == "announcements_roundup" else without_footage(cfg)    # --film = asked for by hand
+    visuals = None                                     # the footage check running beside the writer (visuals first)
+
+    def footage_ok(about_film: str) -> bool:
+        """Wait for the footage check started beside the writer. False = the film cannot be illustrated: its script is dropped."""
+        nonlocal visuals, last
+        pending, visuals = visuals, None
+        if pending is None:
+            return True
+        enough, why = pending.result()
+        if enough:
+            return True
+        last = f"{about_film}: {why}"
+        log.info("movie: %s: %s: too little footage, so the script is dropped", name, last[:160])
+        note_no_footage(cfg, about_film)
+        bare.add(movie_trends.norm(about_film))
+        return False
+
     for sources in source_sets(cfg, wl, bucket, radar, film):
         first = sources[0]
         if name != "announcements_roundup":
@@ -1351,13 +1378,10 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
         if (name != "announcements_roundup" and first.film and not film and not remake
                 and settings(cfg).get("visuals_first")):          # gather + frame-check the footage BEFORE any writer call
             from . import movie_batch
-            enough, why = movie_batch.prepare_visuals(cfg, wl, first, about[0], release_year(first))
-            if not enough:
-                last = f"{about[0]}: {why}"
-                log.info("movie: %s: %s: too little footage, so the writer is not asked", name, last[:160])
-                note_no_footage(cfg, about[0])
-                bare.add(movie_trends.norm(about[0]))
-                continue
+            from concurrent.futures import ThreadPoolExecutor
+            pool = ThreadPoolExecutor(max_workers=1)          # footage is gathered WHILE the writer works: a failed script
+            visuals = pool.submit(movie_batch.prepare_visuals, cfg, wl, first, about[0], release_year(first))
+            pool.shutdown(wait=False)                         # costs no idle minutes any more
         tried += 1
         covered = "" if name == "announcements_roundup" else earlier_note(past, about)
         if bucket.get("subject"):                      # a director or role: the writer picks the film, so tell it which are used
@@ -1386,6 +1410,8 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                     if repeat.startswith("the hook repeats"):          # a new hook can fix this one
                         raise MovieError(f"this repeats an earlier Short: {repeat}")
                     raise DuplicateError(f"this repeats an earlier Short: {repeat}")
+                if not footage_ok(about[0]):
+                    break
                 return draft
             except DuplicateError as exc:                              # the same film again: next source, no re-ask
                 last = str(exc)
@@ -1399,6 +1425,7 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                     log.info("movie: %s: not asking again, this source cannot satisfy the bucket", name)
                     break
                 note = f"\n\nYour previous reply was rejected: {last}. Reply again with ONLY the JSON object."
+        footage_ok(about[0] if name != "announcements_roundup" else "")        # settle the check; a failed film is noted
         if tried >= attempts_for(cfg, name):
             break
     raise MovieError(last)
@@ -1582,6 +1609,15 @@ def voiced_item(cfg: Config, draft: Draft, folder: Path, voice_ref: Path, max_se
     log.info("movie: %s voiced (%.1fs, %s): %s", draft.bucket, dur, voice, draft.title)
 
 
+def start_pod(cfg: Config) -> None:
+    """The RunPod worker for the voices and the render. Any problem leaves voices to edge-tts and the render to this PC."""
+    try:
+        from . import pod_session
+        pod_session.up(cfg)
+    except Exception:
+        log.exception("movie: the RunPod worker did not start (voices use edge-tts, renders run here)")
+
+
 def replacement(cfg: Config, wl: dict, name: str, queue: dict, label: str, max_seconds: float,
                 bank_file: Path | None = None) -> Path:
     """Another candidate for a slot whose film had no footage: written, checked and voiced -> its queue folder."""
@@ -1651,6 +1687,8 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
     openers: list[str] = []
     target, made, n, turn = len(slots), 0, 0, 0
     dead: set[str] = set()                                   # buckets with nothing left today: never asked again
+    later: list[tuple[Path, Draft, str]] = []                # movie.bat: voices wait until every script is written (pod starts then)
+    voices_later = not dry_run and os.environ.get("MOVIE_POD_AFTER_SCRIPTS") == "1"
     taken: Counter = Counter()                               # hook patterns handed out in this run
     while made < target and len(dead) < len(order) and n < target + len(order):
         bucket = order[turn % len(order)]
@@ -1675,8 +1713,11 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
             queue["drafts"].append(to_json(draft))
             if not dry_run:
                 folder = work_dir(cfg) / "queue" / f"{run_id}-{n}-{name}"
-                voiced_item(cfg, draft, folder, voice_ref, max_seconds)
-                queue["items"].append(str(folder))
+                if voices_later:
+                    later.append((folder, draft, name))
+                else:
+                    voiced_item(cfg, draft, folder, voice_ref, max_seconds)
+                    queue["items"].append(str(folder))
             made += 1
         except Exception as exc:
             if not isinstance(exc, MovieError):
@@ -1684,6 +1725,17 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
             log.warning("movie: %s gave nothing: %s; the next bucket fills its place", name, str(exc)[:300])
             queue["failed"].append([name, str(exc)[:300]])
             dead.add(name)
+    if later:
+        start_pod(cfg)                                        # scripts took hours; the 90-minute pod only starts now
+        for folder, draft, name in later:
+            try:
+                voiced_item(cfg, draft, folder, voice_ref, max_seconds)
+                queue["items"].append(str(folder))
+            except Exception as exc:
+                if not isinstance(exc, MovieError):
+                    log.exception("movie: %s voice failed", name)
+                log.warning("movie: %s could not be voiced: %s", name, str(exc)[:300])
+                queue["failed"].append([name, str(exc)[:300]])
     if rotating and not dry_run and order:
         try:
             save_rotation(cfg, [b["name"] for b in sorted(order, key=lambda b: BUCKET_NAMES.index(b["name"]))], start, turn,
