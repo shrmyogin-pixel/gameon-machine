@@ -82,7 +82,8 @@ def tmdb_hits(film: str, year: str = "", limit: int = 10) -> list[dict]:
         images = sorted(images, key=lambda i: -float(i.get("vote_average") or 0))[:limit]
         return [{"url": TMDB_IMAGES + i["file_path"], "title": f"{movie['title']} still",
                  "page": f"https://www.themoviedb.org/movie/{movie['id']}", "width": int(i.get("width") or 0),
-                 "height": int(i.get("height") or 0), "source": "tmdb"} for i in images if i.get("file_path")]
+                 "height": int(i.get("height") or 0), "source": "tmdb",
+                 "year_checked": str(year).isdigit()} for i in images if i.get("file_path")]
     except Exception as exc:
         log.info("tmdb: images failed for %r (%s: %s)", film, type(exc).__name__, str(exc)[:80])
         return []

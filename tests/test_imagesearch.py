@@ -122,6 +122,21 @@ class TopicFetchTests(unittest.TestCase):
             self.assertEqual(len(list((cache / "alan-wake-2").glob("*.jpg"))), 4)        # cached under the topic slug
             self.assertFalse((folder / "topic_probe.jpg").exists())
 
+    def test_a_tmdb_still_found_by_title_and_year_skips_the_namesake_test(self):
+        """Dunkirk (2017 film), Kingdom of Heaven (film)...: the namesake test wants the year in the picture's text, and a TMDB
+        still carries none, so every TMDB still of such a film was refused (0 pictures)."""
+        refuse_all = lambda text: True                                  # "this may be another film's picture"
+        for checked, expect in ((True, 3), (False, 0)):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                folder, cache = Path(tmp) / "clip", Path(tmp) / "cache"
+                folder.mkdir()
+                hits = [{**h, "year_checked": checked} for h in self.hits(3, "tmdb", "Alan Wake 2 still")]
+                with mock.patch.object(imagesearch, "search_ddgs", return_value=[]),                         mock.patch.object(imagesearch, "search_commons", return_value=[]),                         mock.patch.object(newsimage, "download_retry",
+                                          lambda url, *a, **k: (photo(1280, 720, seed=sum(map(ord, url)) % 997), "image/jpeg")):
+                    got = imagesearch.fetch_topic_images("Alan Wake 2", folder, cache, 3, [], 1, unwanted=refuse_all,
+                                                         extra=lambda query: hits, web=False)
+                self.assertEqual(len(got), expect, f"year_checked={checked}")
+
     def test_cached_pictures_are_reused_without_any_search(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             self.run_fetch(tmp, ddgs=self.hits(3))

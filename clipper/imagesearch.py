@@ -215,8 +215,8 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
             if too_small or not relevant(topic, hit["title"], hit["page"], url):
                 return False
             if unwanted and (STOCK.search(f"{hit['title']} {hit['page']} {url}")
-                             or unwanted(f"{hit['title']} {hit['page']} {url}")):
-                return False
+                             or (not hit.get("year_checked") and unwanted(f"{hit['title']} {hit['page']} {url}"))):
+                return False                # a TMDB still found by title AND year is this film: its page has no year to match
             if looks_like_ui(hit["title"], url):                 # store / price / menu screenshots are not game art
                 return False
             if newsimage.GAMBLING_SOURCE.search(f"{hit['title']} {hit['page']} {url}"):
