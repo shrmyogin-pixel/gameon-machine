@@ -206,7 +206,16 @@ class LengthAndCuts(unittest.TestCase):
 
     def test_too_few_visuals(self):
         with self.assertRaises(movie.MovieError):
-            movie_batch.plan_cuts(45.0, 5, 5)
+            movie_batch.plan_cuts(45.0, 4, 4)                           # 8 visuals: 45 s needs 9 at 5.5 s each
+        with self.assertRaises(movie.MovieError):
+            movie_batch.plan_cuts(30.0, 3, 3)                           # never fewer than MIN_VISUALS (7)
+        self.assertEqual(movie_batch.plan_cuts(38.0, 1, 6)[1:], (1, 6))  # Se7en / Terminator 2: 1 clip + 6 stills now enough
+
+    def test_with_few_visuals_the_cuts_are_longer_but_the_opening_shot_stays_short(self):
+        cuts = movie_batch.cut_lengths([], 41.0, 8)
+        self.assertAlmostEqual(sum(cuts), 41.0, places=2)
+        self.assertLessEqual(cuts[0], 4.0 + 1e-6)
+        self.assertTrue(all(movie_batch.CUT_MIN - 1e-6 <= c <= movie_batch.CUT_MAX + 1e-6 for c in cuts), cuts)
 
     def test_interleave_keeps_everything(self):
         out = movie_batch.interleave(list(range(10)), ["a", "b", "c"])

@@ -24,8 +24,9 @@ from .movie_trends import norm as movie_trends_norm
 log = logging.getLogger("clipper")
 
 PLATFORM = "movie"
-MIN_CLIPS = 10                 # also the fewest visuals of any movie Short
-CUT_MIN, CUT_MAX = 2.5, 4.0
+MIN_CLIPS = 10                 # clips for a "video" Short (fewer = a "mixed" one)
+MIN_VISUALS = 7                # the fewest visuals (clips + stills) of any movie Short
+CUT_MIN, CUT_MAX = 2.5, 5.5    # 4.0 refused films that had 7-9 good visuals (Se7en, Terminator 2); the opening shot stays short
 MAX_VISUALS = 28
 MOVIE_TAIL = 0.03              # picture after the voiceover: with the voice's own 0.05 s, under 0.15 s of quiet at the end
 FILMS_PER_SLOT = 3             # a film without footage is replaced by the next candidate, this many films at most
@@ -43,10 +44,10 @@ PLATFORM_WORDS = {"Netflix", "Prime", "Amazon", "Apple", "Hulu", "Disney"}      
 
 
 def plan_cuts(total: float, clips: int, stills: int) -> tuple[str, int, int]:
-    """-> (mode, clips shown, stills shown). Every cut lasts CUT_MIN..CUT_MAX seconds and there are at least MIN_CLIPS
+    """-> (mode, clips shown, stills shown). Every cut lasts CUT_MIN..CUT_MAX seconds and there are at least MIN_VISUALS
     of them; clips are used first and stills fill the rest. Raises MovieError when there are too few of both."""
     most = min(int((total + 1e-9) // CUT_MIN), MAX_VISUALS)
-    least = max(MIN_CLIPS, math.ceil((total - 1e-9) / CUT_MAX))
+    least = max(MIN_VISUALS, math.ceil((total - 1e-9) / CUT_MAX))
     n = min(most, clips + stills)
     if n < least:
         raise NoFootage(f"only {clips} clip(s) and {stills} still(s): need {least} visuals")
@@ -360,6 +361,8 @@ def cut_lengths(words: list, total: float, n: int) -> list[float]:
     for i in range(1, n):
         low = max(cuts[-1] + CUT_MIN, total - (n - i) * CUT_MAX)
         high = min(cuts[-1] + CUT_MAX, total - (n - i) * CUT_MIN)
+        if i == 1:
+            high = min(high, max(movie_beats.FIRST_CUT_MAX, low))      # the opening shot never holds long if the rest can carry it
         ideal = min(max(i * total / n, low), max(high, low))
         near = [m for m in marks if low <= m <= high]
         cuts.append(min(near, key=lambda m: abs(m - ideal)) if near else ideal)
@@ -916,7 +919,7 @@ def check_short(cfg: Config, folder: Path) -> list[str]:
         problems.append(f"could not read the length ({str(exc)[:80]})")
     render = analysis.get("render") or {}
     cuts, length = render.get("clips", 0) + render.get("stills", 0), float(render.get("duration_s") or 0)
-    if cuts < MIN_CLIPS:
+    if cuts < MIN_VISUALS:
         problems.append(f"too few visuals: {render.get('clips', 0)} clips, {render.get('stills', 0)} stills")
     elif not CUT_MIN - 0.05 <= length / cuts <= CUT_MAX + 0.05:
         problems.append(f"cuts last {length / cuts:.1f}s, outside {CUT_MIN:g}-{CUT_MAX:g}s")
