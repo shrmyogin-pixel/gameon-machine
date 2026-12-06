@@ -68,10 +68,12 @@ class CheapGateFirst(unittest.TestCase):
         err = movie.MovieError("the source says nothing about the film's lighting")
         self.assertEqual(self.run_draft(text, err, bucket="easter_eggs"), (3, 3))   # one call per source, not two
 
-    def test_the_same_rejection_twice_stops_the_loop(self):
-        err = movie.MovieError("the first hook must follow the angle")
-        calls, _ = self.run_draft("t", err, retries=3, bucket="easter_eggs")
-        self.assertEqual(calls, 6)                                                  # 2 per source (ask, one repeat), 3 sources
+    def test_a_weak_hook_is_retried_and_the_next_source_still_tried(self):
+        err = movie.MovieError("the first hook reads like an encyclopedia line; open on a curiosity gap")
+        calls, _ = self.run_draft("t", err, retries=1, bucket="easter_eggs")
+        self.assertEqual(calls, 6)                                                  # ask + one redo, on each of 3 sources
+        calls, _ = self.run_draft("t", err, retries=2, bucket="easter_eggs")
+        self.assertEqual(calls, 9)                                                  # never cut short by the repeat itself
 
     def test_critic_floor(self):
         thin = "Rotten Tomatoes gave it 80%. Variety liked it."
@@ -106,9 +108,9 @@ class WriterGuidance(unittest.TestCase):
     def test_prompt_states_the_total_and_body_ranges(self):
         wl = movie.load_watchlist()
         text = movie.build_prompt(load_config(), wl, "score_sound", [source()], {"pattern": "p", "id": "i"}, [])
-        self.assertIn("105-135 words in all", text)
+        self.assertIn("110-130 words in all", text)      # aim: 5 words inside the 105-135 limits
         self.assertIn("hook 9 words at most", text)
-        self.assertIn("100-126 words", text)             # 100 + a 5-word hook = 105; 126 + a 9-word hook = 135
+        self.assertIn("105-121 words", text)             # 105 + a 5-word hook = 110; 121 + a 9-word hook = 130
         self.assertIn("3-12 words", text)
 
 

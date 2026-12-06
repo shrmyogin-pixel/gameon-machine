@@ -120,8 +120,7 @@ CRITIC_OUTLET = re.compile(r"\b(?:Variety|The Hollywood Reporter|Rolling Stone|T
                            r"The A\.V\. Club|Time|Newsweek|USA Today|The Times|Screen International|Sight & Sound|"
                            r"The Wall Street Journal|NPR|BBC|Roger Ebert|Metro|The Daily Telegraph)\b")
 # a rejection the writer cannot fix by trying again: the SOURCE lacks what the bucket needs
-SOURCE_BOUND = re.compile(r"the source (?:says nothing|describes no|has no|names no|does not)|needs \d+-\d+ critics named in the source",
-                          re.I)
+SOURCE_BOUND = re.compile(r"the source (?:says nothing|describes no|has no|names no|does not)", re.I)
 SCRIPT_ANGLE = {
     "quote_origins": (re.compile(r"\b(line|lines|quote|quotes|said|says|improvis\w*|ad-?lib\w*|scripted|catchphrase|wrote|words|"
                                  r"dialogue|saying)\b", re.I), "the script must be about a famous line and where it came from"),
@@ -168,6 +167,8 @@ DRY = re.compile(r"\bis (?:a|an) (?:\d{4}|american|british|indian|korean|japanes
 
 
 HOOK_MAX_WORDS = 9
+HOOK_MIN_WORDS = 5
+WORD_CUSHION = 5               # the writer aims 5 words inside the 105-135 limits (110-130), so a miscount cannot fail the check
 CLOSING_MAX_WORDS = 12
 
 
@@ -850,8 +851,8 @@ def build_prompt(cfg: Config, wl: dict, bucket: str, sources: list, pattern: dic
     return PROMPT.format(voice=voice, bucket=bucket, task=TASKS[bucket].format(min_critics=wl["settings"]["min_critics"]),
                          angle=angle_note(wl, sources), competitors=notes,
                          signals="\n".join(f"id {x.id}: {x.signals.get('why', 'none')}" for x in sources[:8]),
-                         rows=rows, bmin=int(s["script_min_words"]) - 5, bmax=int(s["script_max_words"]) - HOOK_MAX_WORDS,
-                         total_min=int(s["script_min_words"]), total_max=int(s["script_max_words"]),
+                         rows=rows, bmin=int(s["script_min_words"]) + WORD_CUSHION - HOOK_MIN_WORDS, bmax=int(s["script_max_words"]) - WORD_CUSHION - HOOK_MAX_WORDS,
+                         total_min=int(s["script_min_words"]) + WORD_CUSHION, total_max=int(s["script_max_words"]) - WORD_CUSHION,
                          pattern=pattern["pattern"], pattern_id=pattern["id"],
                          openers=", ".join(f'"{o}"' for o in openers) or "(none yet)")
 
@@ -1020,7 +1021,10 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
         raise MovieError("the closing line must be at most 12 words")
     words = chosen.words + len(body.split())
     if not int(s["script_min_words"]) <= words <= int(s["script_max_words"]):
-        raise MovieError(f"hook + script_body must be {s['script_min_words']}-{s['script_max_words']} words, got {words}")
+        raise MovieError(f"hook + script_body must be {s['script_min_words']}-{s['script_max_words']} words, got {words}; "
+                         f"aim for {int(s['script_min_words']) + WORD_CUSHION}-{int(s['script_max_words']) - WORD_CUSHION} "
+                         f"(script_body {int(s['script_min_words']) + WORD_CUSHION - chosen.words}-"
+                         f"{int(s['script_max_words']) - WORD_CUSHION - chosen.words} words after this hook)")
     ids = d.get("source_ids") if name == "announcements_roundup" else [sources[0].id]
     by_id = {x.id: x for x in sources}
     if not isinstance(ids, list) or not ids or any(i not in by_id for i in ids):
@@ -1183,7 +1187,7 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
         leak = LEAK_NOTE if sources[0].signals.get("leak") else ""
         prompt = build_prompt(cfg, wl, name, sources, pattern, openers,
                               radar.get("notes", "") + (radar.get("lessons") or {}).get(name, "") + covered + leak)
-        note, prev = "", ""
+        note = ""
         for _ in range(int(cfg.ai["retries"]) + 1):
             try:
                 draft = validate(cfg, wl, bucket, sources, call_writer(cfg, prompt + note, folder), pattern, openers)
@@ -1209,10 +1213,9 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                 log.warning("movie: %s: %s; trying the next source", name, last[:200])
                 break
             except (MovieError, EditorError) as exc:
-                again = str(exc) == prev                      # the very same rejection as this source's attempt before
-                last = prev = str(exc)
+                last = str(exc)
                 log.warning("movie: %s attempt rejected: %s", name, last[:300])
-                if again or SOURCE_BOUND.search(last):        # asking again cannot add what this source lacks
+                if SOURCE_BOUND.search(last):                 # only a missing FACT ends it: a weak hook or a miscount can be redone
                     log.info("movie: %s: not asking again, this source cannot satisfy the bucket", name)
                     break
                 note = f"\n\nYour previous reply was rejected: {last}. Reply again with ONLY the JSON object."
