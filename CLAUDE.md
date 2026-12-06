@@ -31,7 +31,9 @@ a human reviews at `python -m clipper review` (http://127.0.0.1:8765).
   evergreen list -> bucket catalog when feeds are sparse or the bucket has `catalog_fallback: true` (critic_consensus,
   micro_essay, ending_explained, cult_comeback: live radar films first, own list after). `source_gap` runs
   BEFORE the TMDB/Wikidata lookups, then `movie_brief.plan` (role `research`: Claude for now; grounded search off,
-  cached 12 h) makes a story plan the writer follows; no traceable facts = no writer call; a rejection the source cannot fix (`SOURCE_BOUND`) or a repeated one ends the retries.
+  cached 12 h) makes a story plan the writer follows; then, with `[movie] visuals_first = true`, `movie_batch.prepare_visuals` gathers
+  and frame-checks the film's clips and stills BEFORE any writer call (too little = skipped free, noted in `no_footage.json`; the
+  result is kept in `data/movie_work/visuals/` and reused by the render); no traceable facts = no writer call; a rejection the source cannot fix (`SOURCE_BOUND`) or a repeated one ends the retries.
 - **Batch**: 7 Shorts by default, a hard cap even across refills (`movie.bat`, `movie7.bat`); buckets rotate, pointer in
   `data/movie_rotation_state.json` (by name; `--bucket` / `--dry-run` do not move it). Review shows 4-5 Instagram and 4-5
   TikTok hashtags per Short with Copy buttons (`movie_hashtags.py`, stored in `analysis.json`).

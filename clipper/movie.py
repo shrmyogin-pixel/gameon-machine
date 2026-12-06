@@ -1329,6 +1329,16 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                     log.info("movie: %s: %s: %s (the writer is not asked)", name, first.title[:60], last)
                     remember_skip(cfg, name, first.link)
                     continue
+        if (name != "announcements_roundup" and first.film and not film and not remake
+                and settings(cfg).get("visuals_first")):          # gather + frame-check the footage BEFORE any writer call
+            from . import movie_batch
+            enough, why = movie_batch.prepare_visuals(cfg, wl, first, about[0], release_year(first))
+            if not enough:
+                last = f"{about[0]}: {why}"
+                log.info("movie: %s: %s: too little footage, so the writer is not asked", name, last[:160])
+                note_no_footage(cfg, about[0])
+                bare.add(movie_trends.norm(about[0]))
+                continue
         tried += 1
         covered = "" if name == "announcements_roundup" else earlier_note(past, about)
         if bucket.get("subject"):                      # a director or role: the writer picks the film, so tell it which are used

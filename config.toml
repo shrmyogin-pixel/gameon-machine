@@ -98,6 +98,7 @@ voice_ref = "voices/my_voice.wav"    # your voice sample (kept out of git)
 voice_clone_command = ['.venv\Scripts\python.exe', "-m", "clipper", "runpod", "voice", "--ref", "{ref}", "--text-file", "{text_file}", "--out", "{out}"]
 voice_clone_timeout = 900
 brief = true                       # plan each Short BEFORE the writer (clipper/movie_brief.py): facts, angle, hook ideas; cached 12 h
+visuals_first = true     # gather + frame-check a film's clips and stills BEFORE the script is written or voiced (a film that cannot be illustrated costs no writer call)
 research_search = false   # Gemini grounded search: off (quota); true to turn it back on
 # writer_attempts = 3                # sources the writer is shown per slot (default 3; critic_consensus and talk_of_town get 5 unless this is set)
 # Where the final movie render runs: "local" (this PC, h264_qsv) or "runpod" (NVENC on your Pod while

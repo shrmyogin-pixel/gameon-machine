@@ -19,6 +19,7 @@ from . import (db, hookbank, movie, movie_beats, movie_cta, movie_frame, movie_h
                movie_vet, qa)
 from .config import PROJECT_ROOT, Config, expand_path
 from .movie import MAX_SECONDS, Draft, MovieError, NoFootage
+from .movie_trends import norm as movie_trends_norm
 
 log = logging.getLogger("clipper")
 
@@ -237,6 +238,119 @@ def screen(cfg: Config, draft: Draft, items: list[dict], folder: Path,
     for n, why in verdict.items():
         log.info("movie: refused %s (%s)", Path(items[n]["file"]).name, why)
     return [item for n, item in enumerate(items) if n not in verdict], [verdict[n] for n in sorted(verdict)]
+
+
+# ------------------------------------------------------------------ visuals first
+VISUALS_HOURS = 12             # a film's gathered visuals are reused this long, then gathered again
+PREFLIGHT_SECONDS = 44.0       # a long voiceover: how many visuals to gather for it
+PREFLIGHT_LEAST_SECONDS = 38.0 # a typical short one: fewer visuals than THIS needs means the film cannot be illustrated
+
+
+def visuals_dir(cfg: Config, film: str, year: str) -> Path:
+    key = re.sub(r"[^a-z0-9]+", "_", f"{film}_{year}".lower()).strip("_")[:60] or "film"
+    return movie.work_dir(cfg) / "visuals" / key
+
+
+def drop_visuals(cfg: Config, film: str, year: str) -> None:
+    shutil.rmtree(visuals_dir(cfg, film, year), ignore_errors=True)
+
+
+def _sweep_visuals(cfg: Config) -> None:
+    """Gathered visuals of films that never got a script are removed after VISUALS_HOURS."""
+    root = movie.work_dir(cfg) / "visuals"
+    if not root.is_dir():
+        return
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=VISUALS_HOURS)
+    for sub in root.iterdir():
+        try:
+            if sub.is_dir() and datetime.fromtimestamp(sub.stat().st_mtime, timezone.utc) < cutoff:
+                shutil.rmtree(sub, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def save_visuals(folder: Path, clips: list[dict], stills: list[dict], checked: bool, refused: list[str]) -> None:
+    def rows(items):
+        return [{**i, "file": str(Path(i["file"]).relative_to(folder))} for i in items]
+    (folder / "manifest.json").write_text(json.dumps(
+        {"at": datetime.now(timezone.utc).isoformat(), "clips": rows(clips), "stills": rows(stills), "checked": checked,
+         "refused": refused}, ensure_ascii=False, default=str, indent=1), encoding="utf-8")
+
+
+def load_visuals(cfg: Config, film: str, year: str, into: Path | None = None):
+    """-> (clips, stills, checked, refused) gathered before the script was written, or None. With `into`, the files are
+    copied there (the Short's own folder) and the rows point at the copies."""
+    folder = visuals_dir(cfg, film, year)
+    data = movie._read_json(folder / "manifest.json", None)
+    if not isinstance(data, dict):
+        return None
+    try:
+        if datetime.now(timezone.utc) - datetime.fromisoformat(data["at"]) > timedelta(hours=VISUALS_HOURS):
+            return None
+        out = []
+        for key in ("clips", "stills"):
+            rows = []
+            for row in data[key]:
+                src = folder / row["file"]
+                if not src.is_file():
+                    return None
+                dest = (into / src.name) if into else src
+                if into:
+                    shutil.copyfile(src, dest)
+                rows.append({**row, "file": dest})
+            out.append(rows)
+        return out[0], out[1], bool(data.get("checked")), list(data.get("refused") or [])
+    except (KeyError, ValueError, OSError, TypeError):
+        return None
+
+
+def prepare_visuals(cfg: Config, wl: dict, source, film: str, year: str) -> tuple[bool, str]:
+    """Gather and frame-check a film's clips and stills BEFORE its script is written or voiced (movie-tts). -> (True, '')
+    when there are enough to fill a Short, (False, why) when not, so no writer call or voice is spent on a film that cannot
+    be illustrated. The result is kept for the render, which reuses it instead of searching again. A failure of the
+    search itself lets the film through (the render then searches as it always did)."""
+    from types import SimpleNamespace
+    import time
+    from .render import has_audio
+    if (cached := load_visuals(cfg, film, year)) is not None:
+        clips, stills = cached[0], cached[1]
+        try:
+            plan_cuts(PREFLIGHT_LEAST_SECONDS, len(clips), len(stills))
+            return True, ""
+        except NoFootage as exc:
+            return False, str(exc)
+    _sweep_visuals(cfg)
+    proxy = SimpleNamespace(films=[film], year=year, sources=[source], bucket="", actors=[])
+    folder = visuals_dir(cfg, film, year)
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    need = min(MAX_VISUALS, max(MIN_CLIPS, int((PREFLIGHT_SECONDS + MOVIE_TAIL) // CUT_MIN)))
+    began = time.monotonic()
+    try:
+        clips = [c for c in collect_clips(cfg, wl, proxy, folder, min(need + SPARE // 2, MAX_VISUALS))
+                 if not has_audio(cfg, c["file"])]
+        clips, refused = screen(cfg, proxy, clips, folder)
+        checked = refused is not None
+        refused = refused or []
+        stills: list[dict] = []
+        if len(clips) < need:
+            stills = collect_stills(cfg, wl, proxy, folder, need - len(clips) + SPARE, clips)
+            stills, more = screen(cfg, proxy, stills, folder, clips)
+            checked, refused = checked and more is not None, refused + (more or [])
+    except Exception:
+        log.exception("movie: visuals check for %s failed (the render will search again)", film)
+        shutil.rmtree(folder, ignore_errors=True)
+        return True, ""
+    took = time.monotonic() - began
+    try:
+        plan_cuts(PREFLIGHT_LEAST_SECONDS, len(clips), len(stills))
+    except NoFootage as exc:
+        log.info("movie: visuals first: %s: %s (%.0f s); the writer is not asked", film, exc, took)
+        shutil.rmtree(folder, ignore_errors=True)
+        return False, str(exc)
+    save_visuals(folder, clips, stills, checked, refused)
+    log.info("movie: visuals first: %s: %d clip(s), %d still(s) ready in %.0f s", film, len(clips), len(stills), took)
+    return True, ""
 
 
 def cut_lengths(words: list, total: float, n: int) -> list[float]:
@@ -503,20 +617,30 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
         shutil.copyfile(item_dir / "voiceover.wav", folder / "voiceover.wav")
         (folder / "script.txt").write_text(draft.script + "\n", encoding="utf-8")
         need = min(MAX_VISUALS, max(MIN_CLIPS, int(total // CUT_MIN)))
-        clips = collect_clips(cfg, wl, draft, folder, min(need + SPARE // 2, MAX_VISUALS))
-        for clip in clips:
-            if has_audio(cfg, clip["file"]):
-                raise MovieError(f"{clip['file'].name} still has source audio")
-        clips, refused = screen(cfg, draft, clips, folder)
-        checked = refused is not None
-        refused = refused or []
-        stills: list[dict] = []
+        ready = (load_visuals(cfg, main.film, draft.year, folder)
+                 if main.film and len(draft.films) == 1 and movie_trends_norm(draft.films[0]) == movie_trends_norm(main.film)
+                 else None)                                       # gathered and frame-checked before the script (visuals first)
+        if ready:
+            clips, stills, checked, refused = ready
+            log.info("movie: %s: using the %d clip(s) and %d still(s) gathered before the script", main.film, len(clips), len(stills))
+        else:
+            clips = collect_clips(cfg, wl, draft, folder, min(need + SPARE // 2, MAX_VISUALS))
+            for clip in clips:
+                if has_audio(cfg, clip["file"]):
+                    raise MovieError(f"{clip['file'].name} still has source audio")
+            clips, refused = screen(cfg, draft, clips, folder)
+            checked = refused is not None
+            refused = refused or []
+            stills = []
         if len(clips) >= need:                                    # enough clips to need no stills at all
             mode, n_clips, n_stills = plan_cuts(total, len(clips), 0)
         else:
-            stills = collect_stills(cfg, wl, draft, folder, need - len(clips) + SPARE, clips)
-            stills, more = screen(cfg, draft, stills, folder, clips)
-            checked, refused = checked and more is not None, refused + (more or [])
+            short = need - len(clips) - len(stills)               # the gathered stills first, then more only if short
+            if short > 0 or not ready:
+                extra = collect_stills(cfg, wl, draft, folder, max(short, 0) + SPARE, clips)
+                extra, more = screen(cfg, draft, extra, folder, [*clips, *stills])
+                stills = [*stills, *extra]
+                checked, refused = checked and more is not None, refused + (more or [])
             mode, n_clips, n_stills = plan_cuts(total, len(clips), len(stills))
         shown_clips, shown_stills = clips[:n_clips], stills[:n_stills]
         visuals = movie_frame.calm_ending(movie_frame.face_first(
@@ -597,6 +721,8 @@ def render_short(cfg: Config, wl: dict, item_dir: Path, max_seconds: float) -> P
                          "check the footage and watch for a copyright claim")
         qa.record(cfg, folder, analysis["description_full"], notes or None)
         _bookkeeping(cfg, folder, draft, shown_clips, shown_stills)
+        if main.film:
+            drop_visuals(cfg, main.film, draft.year)             # the copies in the Short's folder are all that is needed now
         return folder
     except Exception as exc:
         try:
