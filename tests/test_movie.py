@@ -916,6 +916,24 @@ class SourceChecks(unittest.TestCase):
         self.assertTrue(draft.script.endswith("night shoot and exactly why..."), draft.script)
         self.assertLessEqual(len(draft.script.split("Patience. ")[-1].split()) if "Patience. " in draft.script else 12, 12)
 
+    def test_a_film_may_be_named_by_its_subtitle_or_its_main_title(self):
+        self.assertEqual(movie.title_variants("Spider-Man: Brand New Day"), ["Spider-Man: Brand New Day", "Spider-Man", "Brand New Day"])
+        self.assertEqual(movie.title_variants("Dune: Part Three"), ["Dune: Part Three", "Dune"])      # "Part Three" alone never counts
+        self.assertEqual(movie.title_variants("Dunkirk"), ["Dunkirk"])
+        self.assertIn("Dark Knight", movie.title_variants("The Dark Knight"))
+        cfg, wl = load_config(), movie.load_watchlist()
+        film = "Spider-Man: Brand New Day"
+        source = movie.Source(1, "Variety", film, "https://variety.com/x", f"{film} opens in July.", None, "")
+        body = " ".join(["The crew planned every light with care and patience."] * 12) + " And that is exactly why..."
+        reply = json.dumps({"films": [film], "hooks": ["Brand New Day brings a twist nobody saw coming"] * 5,
+                            "hook_pattern": "p", "script_body": body, "headline": "Brand New Day", "title": "Spider-Man returns",
+                            "description": "Opens soon.", "tags": ["a"] * 8, "hashtags": [], "score": 7})
+        draft = movie.validate(cfg, wl, {"name": "talk_of_town", "badge": "X"}, [source], reply, {"id": "p"}, [])
+        self.assertEqual(draft.films, [film])                          # named by "Brand New Day" alone: accepted
+        bad = reply.replace("Brand New Day brings a twist", "That new film brings a twist")
+        with self.assertRaisesRegex(movie.MovieError, "name the film"):
+            movie.validate(cfg, wl, {"name": "talk_of_town", "badge": "X"}, [source], bad, {"id": "p"}, [])
+
     def test_too_many_tags_or_hashtags_are_trimmed_not_rejected(self):
         cfg, wl = load_config(), movie.load_watchlist()
         film = "Mad Max: Fury Road"

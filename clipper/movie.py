@@ -891,6 +891,25 @@ Reply with STRICT JSON only. Either {{"skip": "why"}} or
 {{"films": ["..."], "actors": [], "source_ids": [1], "technique": "", "experiment": "", "critics": [], "hooks": ["","","","",""], "hook_pattern": "{pattern_id}", "script_body": "...", "headline": "max 70 chars", "title": "25-60 chars", "description": "one line, max 90 chars", "tags": ["8-15 tags"], "hashtags": ["#..."], "score": 6, "score_reason": "...", "mature": false, "mature_reason": "", "sensitive": false, "sensitive_reason": ""}}"""
 
 
+GENERIC_TITLE_PART = {"part", "chapter", "volume", "episode", "the", "and", "of", "a", "an", "two", "three", "four", "five"}
+
+
+def title_variants(name: str) -> list[str]:
+    """How a film may be named aloud: its full title, or one distinctive half of "Title: Subtitle" ("Brand New Day",
+    "Fallout", "Mission Impossible"). "Part Three" or "Chapter 2" alone never counts."""
+    out = [name]
+    cut = list(re.finditer(r"\s*[:\u2013\u2014]\s*|\s+-\s+", name))
+    if cut:                                                   # split at the LAST separator: "Mission: Impossible" + "Fallout"
+        last = cut[-1]
+        for part in (name[:last.start()].strip(), name[last.end():].strip()):
+            words = re.findall(r"[A-Za-z0-9']{4,}", part)
+            if words and any(w.lower() not in GENERIC_TITLE_PART for w in words):
+                out.append(part)
+    if name.lower().startswith("the ") and len(name) > 8:
+        out.append(name[4:])
+    return list(dict.fromkeys(out))
+
+
 def angle_for(wl: dict, sources: list, bucket: str = "") -> dict:
     """settings.angles for this film: {"note": ..., "hook_words": regex}, or {}. An angle with a "buckets" list belongs to
     those buckets only (a sound angle must not bend a stunts or box-office Short about the same film)."""
@@ -1084,7 +1103,7 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
         raise MovieError("the first hook opens with words already used in this batch")
     def owned(text: str) -> str:                        # "The Grinch's ending" names The Grinch
         return re.sub(r"['’]s\b", "", text)
-    spoken = [owned(n) for n in names]
+    spoken = [owned(n) for n in names] + [" ".join(words_of(v)) for f in films for v in title_variants(owned(f))[1:]]
     if not names_subject(owned(chosen.hook), spoken) and not names_subject(owned(body.split(".")[0]), spoken):
         raise MovieError("name the film in the hook or in the first sentence")
     if bad := banned_in(body) + closer_banned(body):
