@@ -53,7 +53,7 @@ class PrescreenTests(unittest.TestCase):
                 self.assertEqual(self.run_with(reply)[0], "")
 
     def test_off_by_default_and_without_a_note(self):
-        out, m = self.run_with('{"fits": false, "why": "x"}', cfg=load_config())
+        out, m = self.run_with('{"fits": false, "why": "x"}', cfg=cfg_with(False))
         self.assertEqual(out, "")
         m.assert_not_called()
         out, m = self.run_with('{"fits": false, "why": "x"}', notes="no note")

@@ -128,10 +128,11 @@ Movie Shorts only; every gaming rule above is unchanged.
 - comic_vs_screen (user's request): a superhero film against its comics; only differences the source states, a
   verdict only as the source reports it; film footage only, no comic panels. `pairs` in the watchlist gives each film its
   comic storyline article, so both plots are sources and both are credited.
-- Twenty-four buckets (`config/movie_watchlist.json`, `movie.BUCKET_NAMES`, in rotation order): talk_of_town, hype_watch,
-  showdown, score_sound (`SCORE & SOUND`), post_credits, director_signature, actor_spotlight, alternate_cut
+- Twenty-six buckets (`config/movie_watchlist.json`, `movie.BUCKET_NAMES`, in rotation order): talk_of_town, hype_watch,
+  showdown, score_sound (`SCORE & SOUND`), post_credits, director_signature, actor_spotlight, quote_origins
+  (`QUOTE ORIGINS`), alternate_cut
   (`CUT FROM THE FILM`), true_story, fan_theories, announcements_roundup, casting_what_if (`CASTING WHAT-IF`),
-  critic_consensus, audience_split, micro_essay, production_design (`PROPS & SETS`), global_cinema, aged_audit,
+  critic_consensus, audience_split, micro_essay, production_design (`PROPS & SETS`), filming_locations (`FILMING LOCATIONS`), global_cinema, aged_audit,
   cult_comeback (`CULT COMEBACK`), easter_eggs, ending_explained, box_office_news, cinema_experiments (pill
   `ON-SET EXPERIMENTS`), comic_vs_screen (pill `COMIC VS FILM`). The five newer ones are history buckets (evergreen,
   not trending) with their own source gates (`movie.GATES`) and script checks (`movie.SCRIPT_ANGLE`).

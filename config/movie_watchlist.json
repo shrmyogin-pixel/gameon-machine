@@ -238,6 +238,15 @@
       "films": []
     },
     {
+      "name": "quote_origins",
+      "badge": "QUOTE ORIGINS",
+      "evergreen": true,
+      "trending": false,
+      "sections": ["Legacy", "Cultural impact", "Dialogue", "Quotes", "Script", "Writing", "Screenplay", "Development", "Production", "Improvisation", "Reception", "Casting", "Filming", "Pre-production"],
+      "section_pattern": "quote|line|dialogue|legacy|cultural|impact|improvis|script|writing|screenplay",
+      "films": ["Taxi Driver", "Jaws (film)", "The Godfather", "Casablanca (film)", "Apocalypse Now", "Gone with the Wind (film)", "A Few Good Men", "The Shining (film)", "Dirty Harry", "The Terminator", "The Dark Knight", "Forrest Gump", "Jerry Maguire", "Field of Dreams"]
+    },
+    {
       "name": "alternate_cut",
       "badge": "CUT FROM THE FILM",
       "evergreen": true,
@@ -331,18 +340,24 @@
     },
     {
       "name": "critic_consensus",
+      "trending": true,
+      "catalog_fallback": true,
       "badge": "CRITICS SAY",
       "sections": ["Critical response", "Critical reception"],
       "films": ["Dune: Part Two", "Sinners (2025 film)", "Oppenheimer (film)", "The Substance", "Anora", "Barbie (film)", "Poor Things (film)", "The Brutalist", "Star Wars: The Last Jedi", "Joker (2019 film)", "Babylon (2022 film)", "Don't Look Up", "Tenet (film)", "Megalopolis"]
     },
     {
       "name": "audience_split",
+      "trending": true,
+      "catalog_fallback": true,
       "badge": "CRITICS VS FANS",
       "sections": ["Critical response", "Critical reception", "Audience response", "Audience reception", "Box office"],
       "films": ["Hereditary (film)", "Mother!", "Uncut Gems", "Megalopolis", "Star Wars: The Last Jedi", "The Witch (2015 film)", "It Comes at Night"]
     },
     {
       "name": "micro_essay",
+      "trending": true,
+      "catalog_fallback": true,
       "badge": "FILM CRAFT",
       "sections": ["Cinematography", "Filming", "Editing", "Music", "Sound", "Sound design", "Production", "Visual style"],
       "films": ["1917 (2019 film)", "Mad Max: Fury Road", "Whiplash (2014 film)", "Dunkirk (2017 film)", "Blade Runner 2049", "The Zone of Interest (film)", "No Country for Old Men"]
@@ -357,6 +372,15 @@
       "films": ["Blade Runner 2049", "The Grand Budapest Hotel", "Dune (2021 film)", "Gladiator (2000 film)", "Black Panther (film)", "Avatar (2009 film)", "Titanic (1997 film)", "Star Wars (film)", "Barbie (film)", "Wonka (film)", "Oppenheimer (film)", "Poor Things (film)", "2001: A Space Odyssey (film)", "Stalker (1979 film)"]
     },
     {
+      "name": "filming_locations",
+      "badge": "FILMING LOCATIONS",
+      "evergreen": true,
+      "trending": false,
+      "sections": ["Filming", "Principal photography", "Production", "Locations", "Filming locations", "Set design", "Pre-production", "Legacy", "Tourism", "Cultural impact"],
+      "section_pattern": "filming|location|photography|shoot|tourism|legacy",
+      "films": ["Star Wars (film)", "The Shining (film)", "Harry Potter and the Philosopher's Stone (film)", "Raiders of the Lost Ark", "Braveheart", "Mad Max: Fury Road", "The Martian (film)", "Roman Holiday", "The Goonies", "Home Alone", "Ferris Bueller's Day Off", "Rocky", "Forrest Gump", "Lost in Translation (film)"]
+    },
+    {
       "name": "global_cinema",
       "badge": "WORLD CINEMA",
       "feeds": ["Koimoi", "Bollywood Hungama", "Soompi", "Pinkvilla", "Filmibeat", "Hindustan Times Entertainment", "Anime News Network", "Sundance"],
@@ -366,6 +390,8 @@
     },
     {
       "name": "aged_audit",
+      "trending": true,
+      "catalog_fallback": true,
       "badge": "LOOKING BACK",
       "sections": ["Development", "Writing", "Casting", "Production", "Box office", "Critical response", "Legacy", "Reassessment"],
       "films": ["Blade Runner", "The Thing (1982 film)", "Back to the Future", "Iron Man (2008 film)", "Fight Club", "Jaws (film)"]
@@ -389,6 +415,8 @@
     },
     {
       "name": "ending_explained",
+      "trending": true,
+      "catalog_fallback": true,
       "badge": "ENDING SPOILERS",
       "sections": ["Plot", "Themes", "Ending", "Interpretations", "Analysis"],
       "films": ["Inception", "Shutter Island (film)", "The Prestige (film)", "Get Out", "Arrival (film)", "Sinners (2025 film)", "Tenet (film)"]
@@ -467,6 +495,12 @@
     {"id": "mv4_design_03", "bucket": "production_design", "pattern": "Nobody noticed what [film]'s costume was made of"},
     {"id": "mv4_cult_01", "bucket": "cult_comeback", "pattern": "[Film] flopped, then became a cult classic"},
     {"id": "mv4_cult_02", "bucket": "cult_comeback", "pattern": "Everyone ignored [film] until [thing] happened"},
-    {"id": "mv4_cult_03", "bucket": "cult_comeback", "pattern": "How [film] came back from the dead"}
+    {"id": "mv4_cult_03", "bucket": "cult_comeback", "pattern": "How [film] came back from the dead"},
+    {"id": "mv5_loc_01", "bucket": "filming_locations", "pattern": "[Film] was shot somewhere you can actually visit"},
+    {"id": "mv5_loc_02", "bucket": "filming_locations", "pattern": "This place in [film] is real, and look at it now"},
+    {"id": "mv5_loc_03", "bucket": "filming_locations", "pattern": "They built [film] in the middle of nowhere"},
+    {"id": "mv5_quote_01", "bucket": "quote_origins", "pattern": "That famous [film] line was never in the script"},
+    {"id": "mv5_quote_02", "bucket": "quote_origins", "pattern": "Nobody wrote that line in [film]"},
+    {"id": "mv5_quote_03", "bucket": "quote_origins", "pattern": "The real story behind [film]'s most quoted line"}
   ]
 }

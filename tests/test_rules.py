@@ -21,13 +21,14 @@ class LockedPipelineRules(unittest.TestCase):
         self.assertEqual((movie_batch.MIN_CLIPS, movie_batch.CUT_MIN, movie_batch.CUT_MAX), (10, 2.5, 4.0))
         wl = movie.load_watchlist()
         self.assertEqual([b["name"] for b in wl["buckets"]], list(movie.BUCKET_NAMES))
-        self.assertEqual(len(movie.BUCKET_NAMES), 24)
+        self.assertEqual(len(movie.BUCKET_NAMES), 26)
         self.assertEqual(movie.BUCKET_NAMES[0], "talk_of_town")
         extra = wl["buckets"][-1]
         self.assertEqual((extra["name"], extra["badge"]), ("comic_vs_screen", "COMIC VS FILM"))
         self.assertEqual([b["name"] for b in wl["buckets"] if b.get("evergreen")],
-                         ["showdown", "score_sound", "director_signature", "alternate_cut", "true_story", "casting_what_if",
-                          "production_design", "cult_comeback", "cinema_experiments", "comic_vs_screen"])
+                         ["showdown", "score_sound", "director_signature", "quote_origins", "alternate_cut", "true_story",
+                          "casting_what_if", "production_design", "filming_locations", "cult_comeback", "cinema_experiments",
+                          "comic_vs_screen"])
         for b in wl["buckets"]:                                  # every feed a bucket names exists
             self.assertFalse(set(b.get("feeds") or []) - set(wl["feeds"]), b["name"])
         self.assertFalse(wl["settings"]["catalog_fallback"])

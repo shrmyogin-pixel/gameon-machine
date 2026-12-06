@@ -665,14 +665,15 @@ REFILL_TRIES = 3               # other buckets tried for each slot that rendered
 
 
 def refill(cfg: Config, wl: dict, queue: dict, lost: list[str], result: dict, seconds: float,
-           bank_file: Path | None) -> None:
+           bank_file: Path | None, limit: int | None = None) -> None:
     """Each lost slot is written, voiced and rendered again from another bucket, so a batch is not cut short by
-    a few films without footage. Buckets that already failed in this batch are not asked again."""
+    a few films without footage. Buckets that already failed in this batch are not asked again. `limit` is a hard
+    cap: once that many Shorts are made, nothing more is written, voiced or rendered."""
     failed = {b for b, _ in result["failed"]}
     spare = [b for b in movie.BUCKET_NAMES if b not in failed]
     for label in lost:
         for k in range(REFILL_TRIES):
-            if not spare:
+            if not spare or (limit is not None and len(result["made"]) >= limit):
                 return
             bucket = spare.pop(0)
             try:
@@ -699,7 +700,8 @@ def run_batch(cfg: Config, count: int, only: list[str] | None = None, dry_run: b
     items = [Path(p) for p in queue.get("items", []) if (Path(p) / "item.json").is_file()]
     if only:
         items = [p for p in items if any(p.name.endswith(f"-{name}") for name in only)]
-    items = items[:max(1, int(count))]
+    limit = max(1, int(count))                                # 7 for movie.bat / movie7.bat: refills never go past it
+    items = items[:limit]
     result = {"made": [], "failed": [], "queued": [p.name for p in items]}
     if dry_run:
         return result
@@ -716,7 +718,7 @@ def run_batch(cfg: Config, count: int, only: list[str] | None = None, dry_run: b
             result["failed"].append((bucket, str(exc)[:300]))
             lost.append(item.name.split("-")[2])
     if lost and not queue.get("film") and not only:
-        refill(cfg, wl, queue, lost, result, seconds, bank_file)
+        refill(cfg, wl, queue, lost, result, seconds, bank_file, limit)
     movie.write_json(movie.work_dir(cfg) / "last_batch.json", {"made": result["made"], "run_id": queue.get("run_id")})
     return result
 

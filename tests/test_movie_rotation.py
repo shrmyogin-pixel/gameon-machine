@@ -10,7 +10,7 @@ from unittest import mock
 from clipper import movie, movie_hashtags, review
 from clipper.config import load_config
 
-NEW = ("score_sound", "alternate_cut", "casting_what_if", "production_design", "cult_comeback")
+NEW = ("score_sound", "alternate_cut", "casting_what_if", "production_design", "cult_comeback", "filming_locations", "quote_origins")
 
 
 def src(title="T"):
@@ -49,9 +49,9 @@ class Rotation(unittest.TestCase):
     def state(self):
         return json.loads(movie.rotation_path(self.cfg).read_text(encoding="utf-8"))
 
-    def test_there_are_24_buckets_and_the_new_five_are_in(self):
-        self.assertEqual(len(self.names), 24)
-        self.assertEqual(len(set(self.names)), 24)
+    def test_there_are_26_buckets_and_the_new_seven_are_in(self):
+        self.assertEqual(len(self.names), 26)
+        self.assertEqual(len(set(self.names)), 26)
         for name in NEW:
             self.assertIn(name, self.names)
         self.assertIn("cinema_experiments", self.names)
@@ -63,8 +63,8 @@ class Rotation(unittest.TestCase):
         seen = []
         for _ in range(4):
             seen += self.run_tts(7)
-        self.assertEqual(seen, [self.names[i % 24] for i in range(28)])
-        self.assertEqual(self.state()["next"], self.names[28 % 24])
+        self.assertEqual(seen, [self.names[i % 26] for i in range(28)])
+        self.assertEqual(self.state()["next"], self.names[28 % 26])
 
     def test_every_bucket_is_reached_within_four_runs(self):
         seen = set()

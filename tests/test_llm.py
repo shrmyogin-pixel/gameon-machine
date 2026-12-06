@@ -26,6 +26,7 @@ class RouterTests(unittest.TestCase):
         llm.reset()
         self.addCleanup(llm.reset)
         self.cfg = load_config()
+        self.cfg.raw['llm'] = {}                    # the built-in chains: config.toml's own [llm] order is tested below
         self.calls: list = []
 
     def providers(self, **kw):
@@ -140,6 +141,19 @@ class OfflineGuardTests(unittest.TestCase):
         self.assertEqual(nemotron.api_timeout(cfg), 30)
         cfg.raw["llm"] = {"api_timeout": 9999}
         self.assertEqual(nemotron.api_timeout(cfg), int(cfg.ai["timeout_seconds"]))
+
+
+
+
+class ConfiguredChains(unittest.TestCase):
+    """config.toml routes Claude quota last: Nemotron and Gemini write, Gemini vets, Nano screens."""
+    def test_config_order(self):
+        cfg = load_config()
+        self.assertEqual(llm.chain(cfg, "writer"), ["nemotron", "gemini", "claude", "openrouter"])
+        self.assertEqual(llm.chain(cfg, "vet")[0], "gemini")
+        self.assertEqual(llm.chain(cfg, "screen"), ["nemotron", "gemini", "openrouter"])
+        self.assertEqual(cfg.ai["vetter"], "gemini")
+        self.assertIs(cfg.ai["prescreen"], True)
 
 
 if __name__ == "__main__":

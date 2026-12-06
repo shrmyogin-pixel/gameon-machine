@@ -1,5 +1,5 @@
 @echo off
-rem Movie Shorts. movie.bat = 7 (the next 7 buckets in rotation, see data\movie_rotation_state.json), movie.bat all / full (one per bucket, 24), movie.bat N (1-30), --bucket NAME (no rotation), --dry-run
+rem Movie Shorts. movie.bat = 7 (the next 7 buckets in rotation, see data\movie_rotation_state.json), movie.bat all / full (one per bucket, 26), movie.bat N (1-30), --bucket NAME (no rotation), --dry-run
 rem All voiceovers are made first, then rendered one at a time. Nothing is uploaded.
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
@@ -23,8 +23,8 @@ set "FIRST=%~1"
 if not defined FIRST goto :parse_args
 if "%FIRST:~0,2%"=="--" goto :parse_args
 set "COUNT=%FIRST%"
-if /I "%FIRST%"=="all" set "COUNT=24"
-if /I "%FIRST%"=="full" set "COUNT=24"
+if /I "%FIRST%"=="all" set "COUNT=26"
+if /I "%FIRST%"=="full" set "COUNT=26"
 shift
 
 :parse_args

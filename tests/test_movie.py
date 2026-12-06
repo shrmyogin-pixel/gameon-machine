@@ -91,13 +91,13 @@ class MovieBat(unittest.TestCase):
         self.assertEqual(self.pod, ["up", "down"])                              # the Pod only lives for this batch
 
     def test_counts(self):
-        for args, want in ((["9"], "9"), (["10"], "10"), (["25"], "25"), (["30"], "30"), (["all"], "24"), (["FULL"], "24"), (["5"], "5")):
+        for args, want in ((["9"], "9"), (["10"], "10"), (["25"], "25"), (["30"], "30"), (["all"], "26"), (["FULL"], "26"), (["5"], "5")):
             self.assertEqual(self.run_bat(*args), 0, args)
             self.assertEqual(self.option("movie-tts", "--count"), want, args)
             self.assertNotIn(args[0], self.calls[1][self.calls[1].index("--hook-bank") + 2:], args)
         for name in ("movie9.bat", "movie10.bat"):
             self.assertEqual(self.run_bat(name=name), 0)
-            self.assertEqual(self.option("movie-batch", "--count"), "24")
+            self.assertEqual(self.option("movie-batch", "--count"), "26")
 
     def test_bad_counts_run_nothing(self):
         for bad in ("0", "31", "100", "abc"):
@@ -408,7 +408,7 @@ class Radar(unittest.TestCase):
 
     def test_only_trending_films_unless_the_catalog_is_switched_on(self):
         wl = movie.load_watchlist()
-        bucket = next(b for b in wl["buckets"] if b["name"] == "micro_essay")
+        bucket = {**next(b for b in wl["buckets"] if b["name"] == "micro_essay"), "catalog_fallback": False}   # the bucket's own switch is tested in test_movie_cost
         hot = self.film(article="Hot Film", title="Hot Film", year="2025")
         later = self.film(article="Next Year", title="Next Year", year="2027")
         radar = {"films": [hot, later]}

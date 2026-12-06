@@ -18,12 +18,15 @@ a human reviews at `python -m clipper review` (http://127.0.0.1:8765).
 `doctor` -> `runpod up` -> `movie-tts` (clipper/movie.py: radar, sources, duplicate guard, writer, voice) ->
 `movie-batch` (clipper/movie_batch.py: clips, stills, vet, render) -> `runpod down` -> `movie-qa`.
 - **Radar** `movie_trends.py`: Netflix, box office, Wikipedia views, TMDB, trailers, trade feeds; cached 3 h.
-- **Buckets**: 24 in `config/movie_watchlist.json` (`BUCKET_NAMES` in movie.py), incl. `cinema_experiments`
+- **Buckets**: 26 in `config/movie_watchlist.json` (`BUCKET_NAMES` in movie.py), incl. `cinema_experiments`
   (ON-SET EXPERIMENTS) and the history buckets `score_sound`, `alternate_cut`, `casting_what_if`, `production_design`,
-  `cult_comeback` (own gates `GATES` / `SCRIPT_ANGLE`). Hooks: `data/hook_bank.json`. Writer router: `llm.py` (claude -> nemotron -> gemini -> openrouter free).
+  `cult_comeback`, `filming_locations`, `quote_origins` (own gates `GATES` / `SCRIPT_ANGLE`). Hooks: `data/hook_bank.json`. Router `llm.py`, chains set in `config.toml [llm]`:
+  writer nemotron (Nano, then Ultra) -> gemini -> claude -> openrouter free; vet gemini -> claude; pre-screen nemotron Nano -> gemini.
 - **Candidate flow** (`movie.source_sets`): feed rows (incl. leak/set-scoop rows, flagged and boosted) -> radar films ->
-  evergreen list -> bucket catalog when feeds are sparse. Then duplicate guard, TMDB/Wikidata year check, `source_gap`.
-- **Batch**: 7 Shorts by default (`movie.bat`, `movie7.bat`); buckets rotate, pointer in
+  evergreen list -> bucket catalog when feeds are sparse or the bucket has `catalog_fallback: true` (critic_consensus,
+  audience_split, micro_essay, aged_audit, ending_explained: live radar films first, own list after). `source_gap` runs
+  BEFORE the TMDB/Wikidata lookups; a rejection the source cannot fix (`SOURCE_BOUND`) or a repeated one ends the retries.
+- **Batch**: 7 Shorts by default, a hard cap even across refills (`movie.bat`, `movie7.bat`); buckets rotate, pointer in
   `data/movie_rotation_state.json` (by name; `--bucket` / `--dry-run` do not move it). Review shows 4-5 Instagram and 4-5
   TikTok hashtags per Short with Copy buttons (`movie_hashtags.py`, stored in `analysis.json`).
 - **Writer budget**: `[movie] writer_attempts` (default 3 sources per slot; critic_consensus / talk_of_town 5), a repeat
@@ -39,4 +42,4 @@ a human reviews at `python -m clipper review` (http://127.0.0.1:8765).
 ## Engineering
 Windows, Python 3.13 in `.venv`, `pathlib.Path` for paths, one config `config.toml`, one DB `data/clips.sqlite`, logs
 `data/logs/clipper.log`. A failed film or clip is caught, logged, and the batch continues. Tests:
-`.venv\Scripts\python.exe -m pytest -q`. Check a render: contact sheet via `clipper.render._ffmpeg_out`, then look at it.
+`.venv\Scripts\python.exe -m unittest discover -s tests -t .`. Check a render: contact sheet via `clipper.render._ffmpeg_out`, then look at it.

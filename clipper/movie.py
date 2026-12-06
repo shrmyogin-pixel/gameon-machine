@@ -33,9 +33,9 @@ WATCHLIST_FILE = PROJECT_ROOT / "config" / "movie_watchlist.json"
 # The order is also the rotation order (see rotation_start): news-driven and history-driven buckets alternate, so any
 # 7 in a row mix both.
 BUCKET_NAMES = ("talk_of_town", "hype_watch", "showdown", "score_sound", "post_credits", "director_signature",
-                "actor_spotlight", "alternate_cut", "true_story", "fan_theories", "announcements_roundup",
-                "casting_what_if", "critic_consensus", "audience_split", "micro_essay", "production_design",
-                "global_cinema", "aged_audit", "cult_comeback", "easter_eggs", "ending_explained", "box_office_news",
+                "actor_spotlight", "quote_origins", "alternate_cut", "true_story", "fan_theories",
+                "announcements_roundup", "casting_what_if", "critic_consensus", "audience_split", "micro_essay",
+                "production_design", "filming_locations", "global_cinema", "aged_audit", "cult_comeback", "easter_eggs", "ending_explained", "box_office_news",
                 "cinema_experiments", "comic_vs_screen")
 DEFAULT_COUNT = 7              # Shorts per run of movie.bat / movie7.bat
 ROTATION_FILE = "movie_rotation_state.json"
@@ -94,7 +94,40 @@ GATES = {
                                   r"festival|grew in stature|word of mouth|home video)\b", re.I), 2,
                        "the source describes no cult following, revival or comeback"),),
 }
+GATES["filming_locations"] = (
+    (re.compile(r"(?:[Ff]ilmed|[Ss]hot|[Ff]ilming|[Pp]hotography|[Ll]ocations?)\b[^.\n]{0,90}?\b(?:in|at|on|near|around|across|from|"
+                r"outside|inside)\s+(?:the\s+)?[A-Z][\w'\u2019-]+"), 2, "the source names no real filming location"),
+    (re.compile(r"\b(?:today|now|still|tourists?|tourism|visitors?|museum|attractions?|tours?|preserved|restored|converted|"
+                r"demolished|landmark|open to the public|pilgrimage|renamed|reopened|nature reserve|national park)\b", re.I), 1,
+     "the source says nothing about what the location is like today"),
+)
+GATES["quote_origins"] = (
+    (re.compile(r"\b(?:famous (?:line|quote)s?|quotes?|quoted|quotation|catchphrases?|line of dialogue|the line|lines? (?:was|were|came)|"
+                r"100 Years\.\.\.100 Movie Quotes|American Film Institute|AFI|dialogue)\b|\"[^\"]{8,}\"", re.I), 2,
+     "the source names no famous line"),
+    (re.compile(r"\b(?:improvis\w*|ad[- ]?lib\w*|unscripted|not in the script|(?:was|were) not scripted|came from|inspired by|"
+                r"originat\w*|suggested|coined|(?:actor|he|she|they) (?:added|said|came up with)|rewr\w+|screenwriter|wrote the line)\b",
+                re.I), 1, "the source does not say where the line came from"),
+)
+# fewer critic / outlet names than this in the source cannot give the 10 critics a critic_consensus script needs
+CRITIC_FLOOR = 5
+CRITIC_NAME = re.compile(r"\b[A-Z][\w.'\u2019-]+(?: [A-Z][\w.'\u2019-]+)+ (?:of|from|writing|wrote|called|described|praised|criticized|"
+                         r"criticised|noted|said|stated|felt|thought|found|argued|observed|opined|considered|commented|summed|gave|"
+                         r"awarded|rated|panned|lauded|dismissed)\b")
+CRITIC_OUTLET = re.compile(r"\b(?:Variety|The Hollywood Reporter|Rolling Stone|The Guardian|The New York Times|The Washington Post|"
+                           r"Los Angeles Times|Empire|IndieWire|The Telegraph|Time Out|Entertainment Weekly|The Atlantic|"
+                           r"The New Yorker|Chicago Sun-Times|Slant Magazine|Total Film|The Independent|Vulture|IGN|"
+                           r"The A\.V\. Club|Time|Newsweek|USA Today|The Times|Screen International|Sight & Sound|"
+                           r"The Wall Street Journal|NPR|BBC|Roger Ebert|Metro|The Daily Telegraph)\b")
+# a rejection the writer cannot fix by trying again: the SOURCE lacks what the bucket needs
+SOURCE_BOUND = re.compile(r"the source (?:says nothing|describes no|has no|names no|does not)|needs \d+-\d+ critics named in the source",
+                          re.I)
 SCRIPT_ANGLE = {
+    "quote_origins": (re.compile(r"\b(line|lines|quote|quotes|said|says|improvis\w*|ad-?lib\w*|scripted|catchphrase|wrote|words|"
+                                 r"dialogue|saying)\b", re.I), "the script must be about a famous line and where it came from"),
+    "filming_locations": (re.compile(r"\b(filmed|shot|location|locations|on location|set up|town|city|island|castle|beach|desert|"
+                                     r"street|forest|mountain|valley|today|now|visit\w*)\b", re.I),
+                          "the script must say where it was really filmed and what it is like today"),
     "score_sound": (re.compile(r"\b(score|music|composer|theme|sound|soundtrack|orchestra|synth\w*|instrument\w*|noise|silence)\b", re.I),
                     "the script must be about the film's music or sound"),
     "alternate_cut": (re.compile(r"\b(cut|deleted|alternate|alternative|original ending|reshoot\w*|test screening\w*|scrapped|rewr\w+|"
@@ -135,6 +168,7 @@ DRY = re.compile(r"\bis (?:a|an) (?:\d{4}|american|british|indian|korean|japanes
 
 
 HOOK_MAX_WORDS = 9
+CLOSING_MAX_WORDS = 12
 
 
 class MovieError(Exception):
@@ -505,7 +539,7 @@ def feed_sources(cfg: Config, wl: dict, bucket: dict, radar: dict, now: datetime
 
 RELEASED_ONLY = ("critic_consensus", "audience_split", "ending_explained", "micro_essay", "aged_audit",
                  "cinema_experiments", "true_story", "post_credits", "score_sound", "alternate_cut", "casting_what_if",
-                 "production_design", "cult_comeback")
+                 "production_design", "cult_comeback", "filming_locations", "quote_origins")
 UPCOMING_ONLY = ("hype_watch",)
 
 
@@ -535,7 +569,9 @@ def trending_articles(wl: dict, bucket: dict, radar: dict, now: datetime | None 
         parts = film["parts"]
         out.append((film["article"], {"velocity": parts["velocity"], "recency": parts["recency"], "buzz": parts["buzz"],
                                       "film": film["title"], "why": movie_trends.describe(film)}))
-    if wl["settings"].get("catalog_fallback") or catalog:       # catalog: the feeds were sparse, so the bucket's own list fills in
+    # the bucket's own film list follows the live radar films when the config, the bucket ("catalog_fallback": true) or a
+    # sparse feed asks for it; trending films are still tried first and the list only fills in when they all fail the gate
+    if wl["settings"].get("catalog_fallback") or bucket.get("catalog_fallback") or catalog:
         out += [(a, {"velocity": 0.0, "recency": 0.0, "buzz": 0.0, "film": film_name(a), "why": "catalog list"})
                 for a in bucket.get("films") or []]
     return out
@@ -704,6 +740,10 @@ def source_gap(bucket: str, sources: list) -> str:
         return "no critic aggregate plus audience measure in the source"
     if bucket == "critic_consensus" and not CRITIC_AGGREGATE.search(text):
         return "no critic aggregate in the source"
+    if bucket == "critic_consensus":
+        named = {m.group(0).lower() for m in CRITIC_OUTLET.finditer(text)} | {m.group(0).lower() for m in CRITIC_NAME.finditer(text)}
+        if len(named) < CRITIC_FLOOR:
+            return f"the source names too few critics ({len(named)}) for a critics' consensus"
     if bucket == "cinema_experiments" and not any(r.search(text) for r in EXPERIMENTS.values()):
         return "the source describes no on-set experiment"
     if gate := GATES.get(bucket):
@@ -727,6 +767,8 @@ def source_gap(bucket: str, sources: list) -> str:
 
 # ------------------------------------------------------------------ writer
 TASKS = {
+    "filming_locations": "Show ONE real place where this film was shot, as the source describes it: where it is, what the filmmakers did there (a build, a closure, a stunt, a trick of the camera) and what the place looks like or is used for today (a tourist site, a museum, rebuilt, demolished, unchanged). Name only places and facts in the source; if the source gives no real place and no present-day detail, reply with skip.",
+    "quote_origins": "Tell where ONE famous line of this film came from, exactly as the source states it: who said or wrote it, whether it was improvised, ad-libbed, changed or nearly cut, and what it became. Give the line in the words the source gives and never reword a quote from memory. If the source names no famous line or no origin for it, reply with skip.",
     "score_sound": "Tell ONE story about this film's music or sound that the source describes: who made it and the unusual thing they did (an instrument, a recording method, a sound made from something unexpected, a theme written a certain way, silence used on purpose) and what it does to the viewer. Name the composer or sound designer only as the source does. If the source says nothing concrete about the score or sound, reply with skip.",
     "alternate_cut": "Tell what was CUT, CHANGED or REPLACED in this film, as the source describes it: a deleted scene, an alternate or original ending, a reshoot, a change after test screenings or a studio demand. Say what the audience saw instead and, if the source says, why it changed. Say this contains spoilers. If the source describes no such change, reply with skip.",
     "casting_what_if": "A casting 'sliding doors' story: who was nearly cast, turned this part down or was replaced in this film, and who got it instead, exactly as the source states it. Say what the film might have been like only if the source says so; never invent how it would have gone. Never anything about private life. If the source names no alternative actor or casting change, reply with skip.",
@@ -776,9 +818,9 @@ OPENING 2 SECONDS (this decides whether people stay)
 RULES
 - Use ONLY facts in the source rows. Never add a name, date, number, score or quote from memory. Say "reportedly" or "rumour" for anything unconfirmed. Do not repeat five or more words in a row from a source headline.
 - Never gambling, hate, harassment, anything about minors in an unsafe way, graphic description of violence, a real person's private life, adverts, deals or affiliate links. Reply with skip if the story is one of these.
-- script_body is the spoken text AFTER the hook, {bmin}-{bmax} words, plain text, no emoji, no profanity. The first sentence adds a NEW fact. 
+- Length: the first hook plus script_body is {total_min}-{total_max} words in all (hook 9 words at most, so script_body is {bmin}-{bmax} words). Plain text, no emoji, no profanity. The first sentence adds a NEW fact. 
 - THE ENDING IS A LOOP (this replaces the voice file's closing rules). The Short replays on its own, so the LAST sentence of script_body is an unfinished lead-in of 3-12 words that ends with "..." on a connector word (why, because, how, if, when, so, that, what, asking, and, but). Read it and then your FIRST hook straight on: they must flow as one thought, e.g. "And that is exactly why..." then "You missed this in Cars." Land the payoff in the sentence before it. No summary, verdict, question to the audience, sign-off or wrap-up, and never mention following, liking, subscribing, comments or the channel.
-- hooks: exactly 5 different hooks of 5-9 words (spoken in the first 2 seconds). The FIRST one takes the angle and shape of this pattern, not its exact words, with the placeholders filled from the source: "{pattern}". Set hook_pattern to "{pattern_id}". Name the film in the hook.
+- hooks: exactly 5 different hooks of 5-9 words (spoken in the first 2 seconds), none repeating another's opening words, each a curiosity gap, a twist or a reaction, never an encyclopedia line. The FIRST one takes the angle and shape of this pattern, not its exact words, with the placeholders filled from the source: "{pattern}". Set hook_pattern to "{pattern_id}". Name the film in the hook.
 - Do not open any hook with these words, already used in this batch: {openers}
 - films: the film title(s) the Short is about, exactly as written in the source (used to find footage). Main film first.
 - score: 0-10, how strongly a general movie audience will recognise, watch and share this today, judged from the trend signals and the story. Be strict; score_reason in one sentence.
@@ -808,7 +850,8 @@ def build_prompt(cfg: Config, wl: dict, bucket: str, sources: list, pattern: dic
     return PROMPT.format(voice=voice, bucket=bucket, task=TASKS[bucket].format(min_critics=wl["settings"]["min_critics"]),
                          angle=angle_note(wl, sources), competitors=notes,
                          signals="\n".join(f"id {x.id}: {x.signals.get('why', 'none')}" for x in sources[:8]),
-                         rows=rows, bmin=int(s["script_min_words"]) - 8, bmax=int(s["script_max_words"]) - 12,
+                         rows=rows, bmin=int(s["script_min_words"]) - 5, bmax=int(s["script_max_words"]) - HOOK_MAX_WORDS,
+                         total_min=int(s["script_min_words"]), total_max=int(s["script_max_words"]),
                          pattern=pattern["pattern"], pattern_id=pattern["id"],
                          openers=", ".join(f'"{o}"' for o in openers) or "(none yet)")
 
@@ -973,7 +1016,7 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
     if not LOOP_END.search(body):
         raise MovieError('the last sentence must be a lead-in ending with "..." on a connector word (why, because, how, '
                          'if, when, so, that) that flows into the first hook')
-    if len(words_of(re.split(r"(?<=[.!?])\s+", body.strip())[-1])) > 14:
+    if len(words_of(re.split(r"(?<=[.!?])\s+", body.strip())[-1])) > CLOSING_MAX_WORDS:
         raise MovieError("the closing line must be at most 12 words")
     words = chosen.words + len(body.split())
     if not int(s["script_min_words"]) <= words <= int(s["script_max_words"]):
@@ -1113,6 +1156,10 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                 log.info("movie: %s: skipped: %s", name, repeat)
                 last = repeat
                 continue
+            if gap := source_gap(name, sources):           # cheapest check first: before any TMDB / Wikidata lookup
+                log.info("movie: %s: %s: %s", name, first.title[:60], gap)
+                last = gap
+                continue
             facts = verify_film(about[0], release_year(first))
             if facts.get("year_conflict"):
                 last = f"{about[0]}: TMDB / Wikidata say this title is another year's film"
@@ -1121,10 +1168,10 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
             sources = [*sources, *verified_sources(facts, max(s.id for s in sources) + 1)]
         else:
             facts = {}
-        if gap := source_gap(name, sources):
-            log.info("movie: %s: %s: %s", name, first.title[:60], gap)
-            last = gap
-            continue
+            if gap := source_gap(name, sources):
+                log.info("movie: %s: %s: %s", name, first.title[:60], gap)
+                last = gap
+                continue
         if skip := prescreen.off_note(cfg, str(radar.get("notes", "")), sources):      # off unless [ai] prescreen = true
             log.info("movie: %s: %s: %s", name, first.title[:60], skip)
             last = skip
@@ -1136,7 +1183,7 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
         leak = LEAK_NOTE if sources[0].signals.get("leak") else ""
         prompt = build_prompt(cfg, wl, name, sources, pattern, openers,
                               radar.get("notes", "") + (radar.get("lessons") or {}).get(name, "") + covered + leak)
-        note = ""
+        note, prev = "", ""
         for _ in range(int(cfg.ai["retries"]) + 1):
             try:
                 draft = validate(cfg, wl, bucket, sources, call_writer(cfg, prompt + note, folder), pattern, openers)
@@ -1162,8 +1209,12 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                 log.warning("movie: %s: %s; trying the next source", name, last[:200])
                 break
             except (MovieError, EditorError) as exc:
-                last = str(exc)
+                again = str(exc) == prev                      # the very same rejection as this source's attempt before
+                last = prev = str(exc)
                 log.warning("movie: %s attempt rejected: %s", name, last[:300])
+                if again or SOURCE_BOUND.search(last):        # asking again cannot add what this source lacks
+                    log.info("movie: %s: not asking again, this source cannot satisfy the bucket", name)
+                    break
                 note = f"\n\nYour previous reply was rejected: {last}. Reply again with ONLY the JSON object."
         if tried >= attempts_for(cfg, name):
             break

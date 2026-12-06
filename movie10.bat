@@ -1,4 +1,4 @@
 @echo off
-rem The full daily batch: one Short from each of the 24 movie buckets. Same options as movie.bat.
+rem The full daily batch: one Short from each of the 26 movie buckets. Same options as movie.bat.
 call "%~dp0movie.bat" all %*
 exit /b %ERRORLEVEL%

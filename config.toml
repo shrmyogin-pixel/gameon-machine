@@ -56,7 +56,7 @@ timeout_seconds = 240       # per Claude call
 retries = 1                 # extra attempts when the reply is not valid JSON / exit code != 0
 writer = "auto"             # claude -> nemotron -> gemini -> openrouter(free); see clipper/llm.py
                             # see clipper/nemotron.py). All checks after the writer apply to both, unchanged.
-prescreen = false           # true = Nemotron Nano skips a source that clearly breaks --note before the writer reads it
+prescreen = true            # Nemotron Nano (NEMOTRON_NANO_MODEL) skips a source that clearly breaks --note before the writer reads it
                             # (only runs when --note is given; fails open; see clipper/prescreen.py)
 vetter = "gemini"           # Gemini first (about 12 s), Claude if it fails
                             # needs GEMINI_API_KEY and a working GEMINI_VISION_MODEL in .env; any failure falls back to Claude)
@@ -119,6 +119,11 @@ gpus = ["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 5090", "NVIDIA L4"]   # t
 # ---- Model router (clipper/llm.py): ordered fallbacks per job; OpenRouter is FREE models only ----
 [llm]
 api_timeout = 90             # seconds one model call may take before the next model is tried
+# Claude quota is kept for last: Nemotron (Nano, then Ultra on a failed check) and Gemini write first; every check after
+# the writer is the same whoever answered. A provider with no key or a failing call is skipped (cooldown) at no cost.
+writer = ["nemotron", "gemini", "claude", "openrouter"]
+vet = ["gemini", "claude", "openrouter"]        # frames: Gemini first, Claude only if it fails
+screen = ["nemotron", "gemini", "openrouter"]   # the cheap pre-screen: Nano first, never Claude
 
 [news]
 hours = 12                         # only stories newer than this
