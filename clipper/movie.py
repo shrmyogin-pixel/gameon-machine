@@ -38,8 +38,13 @@ MAX_COUNT = 30                 # Shorts one batch may ask for; buckets are cycle
 MAX_SECONDS = 58.0             # hard ceiling of a movie Short, tail included
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 SOURCE_CHARS = 14000           # source text shown to the writer per Short
-ATTEMPTS = 5                   # sources the writer is shown per slot before it is given up
-BUCKET_ATTEMPTS = {"critic_consensus": 8, "talk_of_town": 7}      # few articles name enough critics; big news is worth more tries
+ATTEMPTS = 3                   # sources the writer is shown per slot before it is given up ([movie] writer_attempts)
+BUCKET_ATTEMPTS = {"critic_consensus": 5, "talk_of_town": 5}      # few articles name enough critics; big news is worth more tries
+SPARSE_ROWS = 2                # a feed bucket with fewer fresh rows than this also tries its catalog films
+# leaks, rumours, set scoops and behind-the-scenes reports: flagged, boosted a little, and told to the writer as unconfirmed
+LEAKS = movie_trends.LEAKS
+LEAK_NOTE = ('\nUNCONFIRMED REPORT: the first source row is a leak, rumour or set report. Say "reportedly" or "according to '
+             '<outlet>", name the outlet once, never state it as confirmed, and add nothing the row does not say.')
 FEED_ROWS = 3                  # news rows tried before a bucket falls back to its film list
 COMICS = re.compile(r"\bcomics?\b|\bcomic[- ]books?\b", re.I)
 TECHNIQUES = {"lighting": r"\b(light(?:ing|s|ed)?|lit|shadows?|exposure)\b",
@@ -88,6 +93,10 @@ HOOK_MAX_WORDS = 9
 
 class MovieError(Exception):
     pass
+
+
+class DuplicateError(MovieError):
+    """The draft repeats an earlier Short (same film and angle, same article). Asking the writer again gives the same film."""
 
 
 class NoFootage(MovieError):
@@ -151,7 +160,7 @@ def load_watchlist(path: Path | None = None) -> dict:
 
 def settings(cfg: Config) -> dict:
     return {"voice_ref": "voices/my_voice.wav", "voice_clone_command": [], "voice_clone_timeout": 900,
-            "script_min_words": 105, "script_max_words": 135, "render_on": "local", "channel_name": "CinemaSpark",
+            "script_min_words": 105, "script_max_words": 135, "render_on": "local", "writer_attempts": ATTEMPTS, "channel_name": "CinemaSpark",
             "channel_handle": "@CinemaSparkTV",
             "watermark_file": "assets/cinemaspark.png", **cfg.raw.get("movie", {})}
 
@@ -405,6 +414,10 @@ def feed_sources(cfg: Config, wl: dict, bucket: dict, radar: dict, now: datetime
             continue
         titles.add(s.title.lower())
         signals = row_signals(radar, s.title, s.published, now)
+        if LEAKS.search(s.title):                      # a leak, rumour or set scoop in the HEADLINE (not just the summary)
+            signals["leak"] = True
+            signals["buzz"] = round(min(signals["buzz"] + 0.5, 2.5), 2)
+            signals["why"] = f"{signals['why']}; leak / rumour / set report (unconfirmed)"
         if wide := movie_trends.coverage(s.title, radar.get("rows", []), s.outlet):
             signals["buzz"] = round(min(signals["buzz"] + 0.5 * min(wide, 4), 2.5), 2)
             signals["why"] = f"{signals['why']}; {wide} other outlet(s) on the same names"
@@ -420,7 +433,8 @@ RELEASED_ONLY = ("critic_consensus", "audience_split", "ending_explained", "micr
 UPCOMING_ONLY = ("hype_watch",)
 
 
-def trending_articles(wl: dict, bucket: dict, radar: dict, now: datetime | None = None) -> list[tuple[str, dict]]:
+def trending_articles(wl: dict, bucket: dict, radar: dict, now: datetime | None = None,
+                      catalog: bool = False) -> list[tuple[str, dict]]:
     """[(Wikipedia article, signals)] of the trending films this bucket could cover, strongest first. The watchlist's
     own film lists are only used when settings.catalog_fallback is true. A bucket about a role or a person
     ("trending": false) takes no single film from the radar."""
@@ -445,7 +459,7 @@ def trending_articles(wl: dict, bucket: dict, radar: dict, now: datetime | None 
         parts = film["parts"]
         out.append((film["article"], {"velocity": parts["velocity"], "recency": parts["recency"], "buzz": parts["buzz"],
                                       "film": film["title"], "why": movie_trends.describe(film)}))
-    if wl["settings"].get("catalog_fallback"):
+    if wl["settings"].get("catalog_fallback") or catalog:       # catalog: the feeds were sparse, so the bucket's own list fills in
         out += [(a, {"velocity": 0.0, "recency": 0.0, "buzz": 0.0, "film": film_name(a), "why": "catalog list"})
                 for a in bucket.get("films") or []]
     return out
@@ -546,15 +560,22 @@ def source_sets(cfg: Config, wl: dict, bucket: dict, radar: dict, film: str = ""
         if source:
             yield [source]
         return
+    sparse = False
     if bucket.get("feeds"):
         rows = feed_sources(cfg, wl, bucket, radar)
+        # few fresh rows left (feeds quiet, or everything already used): the bucket's own film list fills in, still
+        # passing every duplicate, year, footage and source check below. Not for the roundup, which needs real headlines.
+        sparse = (name != "announcements_roundup" and len(rows) < int(wl["settings"].get("sparse_rows", SPARSE_ROWS))
+                  and bool(wl["settings"].get("sparse_fallback", True)))
+        if sparse:
+            log.info("movie: %s: only %d fresh feed row(s); the bucket's catalog films are added", name, len(rows))
         if name == "announcements_roundup":
             if len(rows) >= 4:                                   # 4-5 films are chosen from one list of headlines
                 yield [_with_article(r, timeout, 2200) if i < 8 else r for i, r in enumerate(rows[:30])]
             return
         for row in rows[:int(bucket.get("feed_rows", FEED_ROWS))]:
             yield [_with_article(row, timeout, SOURCE_CHARS)]
-    candidates = trending_articles(wl, bucket, radar)[:20]
+    candidates = trending_articles(wl, bucket, radar, catalog=sparse)[:20]
     have = {movie_trends.norm(a) for a, _ in candidates}
     candidates += [c for c in evergreen_articles(bucket, radar=radar) if movie_trends.norm(c[0]) not in have]
     for article, signals in candidates:
@@ -933,6 +954,32 @@ def note_no_footage(cfg: Config, film: str) -> None:
     write_json(path, {**rows, key: datetime.now(timezone.utc).isoformat()})
 
 
+
+
+def attempts_for(cfg: Config, name: str) -> int:
+    """Sources the writer is shown for one slot of this bucket: [movie] writer_attempts (default 3, at least 1),
+    or the bucket's own larger budget in BUCKET_ATTEMPTS when the config does not set the number."""
+    try:
+        base = max(1, int(settings(cfg).get("writer_attempts", ATTEMPTS)))
+    except (TypeError, ValueError):
+        base = ATTEMPTS
+    return max(base, BUCKET_ATTEMPTS.get(name, 0)) if "writer_attempts" not in cfg.raw.get("movie", {}) else base
+
+
+def covered_in_angle(past: list[dict], angle: str) -> list[str]:
+    """Films that already have a Short of this angle, so a role or director article cannot send the writer back to them."""
+    return list(dict.fromkeys(r["film"] for r in past if r.get("angle") == angle and r.get("film")))
+
+
+def angle_repeat_note(past: list[dict], angle: str) -> str:
+    """For a source about a person or role (the film is the writer's pick): the films this angle already used."""
+    films = covered_in_angle(past, angle)
+    if not films or angle == "announcements_roundup":
+        return ""
+    return ("\nALREADY MADE for this angle (pick a different film from the source; if every film in it is on this list, "
+            "reply with skip): " + "; ".join(films[-25:]))
+
+
 def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: list[str], radar: dict | None = None,
                 past: list | None = None, film: str = "", remake: bool = False) -> Draft:
     """The strongest candidate that is not a repeat and gives a script passing every check. Raises MovieError."""
@@ -971,8 +1018,11 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
             continue
         tried += 1
         covered = "" if name == "announcements_roundup" else earlier_note(past, about)
+        if bucket.get("subject"):                      # a director or role: the writer picks the film, so tell it which are used
+            covered += angle_repeat_note(past, name)
+        leak = LEAK_NOTE if sources[0].signals.get("leak") else ""
         prompt = build_prompt(cfg, wl, name, sources, pattern, openers,
-                              radar.get("notes", "") + (radar.get("lessons") or {}).get(name, "") + covered)
+                              radar.get("notes", "") + (radar.get("lessons") or {}).get(name, "") + covered + leak)
         note = ""
         for _ in range(int(cfg.ai["retries"]) + 1):
             try:
@@ -990,13 +1040,19 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
                 if name != "announcements_roundup" and movie_trends.norm(films[0]) in bare:
                     raise MovieError(f"{films[0]} had too little clean footage today; pick another film or skip")
                 if repeat := duplicate_of(past, films, name, [s.link for s in draft.sources], draft.hook, days):
-                    raise MovieError(f"this repeats an earlier Short: {repeat}")
+                    if repeat.startswith("the hook repeats"):          # a new hook can fix this one
+                        raise MovieError(f"this repeats an earlier Short: {repeat}")
+                    raise DuplicateError(f"this repeats an earlier Short: {repeat}")
                 return draft
+            except DuplicateError as exc:                              # the same film again: next source, no re-ask
+                last = str(exc)
+                log.warning("movie: %s: %s; trying the next source", name, last[:200])
+                break
             except (MovieError, EditorError) as exc:
                 last = str(exc)
                 log.warning("movie: %s attempt rejected: %s", name, last[:300])
                 note = f"\n\nYour previous reply was rejected: {last}. Reply again with ONLY the JSON object."
-        if tried >= BUCKET_ATTEMPTS.get(name, ATTEMPTS):
+        if tried >= attempts_for(cfg, name):
             break
     raise MovieError(last)
 

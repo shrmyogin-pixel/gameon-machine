@@ -31,6 +31,10 @@ EGGS = re.compile(r"easter egg|post[- ]credits?|ending explained|hidden (?:detai
                   r"you (?:may have )?missed|callback|breakdown", re.I)
 UPCOMING = re.compile(r"teaser|first (?:look|footage)|casting|joins .{0,40}cast|cast as|to star|release date|"
                       r"fan theor|leak|set photos|filming|sequel|in development", re.I)
+LEAKS = re.compile(r"\b(leak(?:s|ed)?|rumou?rs?|rumou?red|reportedly|insiders?|scoop|set (?:photos?|videos?|footage|leaks?)|"
+                   r"spotted (?:filming|on set)|on[- ]set|behind[- ]the[- ]scenes|test screenings?|early (?:reactions?|screenings?)|"
+                   r"concept art|storyboards?|script (?:leak|details?)|plot (?:leak|details)|filming (?:photos|footage)|"
+                   r"unscripted|improvis\w+)\b", re.I)
 QUOTED = re.compile(r"(?:^|[\s(])['‘]([A-Z0-9][^'‘’]{1,60}?)['’](?=[\s,.:;!?)]|$)")
 TRAILER_TITLE = re.compile(r"^(.*?)\s*(?:\||-|–|—)?\s*(?:official\s+|final\s+|new\s+)?(?:teaser\s+)?(?:trailer|teaser)\b", re.I)
 NOT_FILMS = re.compile(r"^(list of|deaths in|special:|wikipedia:|main page)|season \d|\bseries\b|\bepisode\b", re.I)
@@ -371,7 +375,16 @@ def build(cfg: Config, wl: dict, now: datetime | None = None) -> dict:
                             or bool(film.get("tmdb_upcoming")))
         film["parts"] = score_parts(film, now)
     ranked = sorted((f for f in films.values() if recognisable(f)), key=trend_score, reverse=True)
-    return {"films": ranked[:60], "rows": rows, "built": now.isoformat()}
+    for r in rows:
+        r["leak"] = bool(LEAKS.search(r["title"]))
+    return {"films": ranked[:60], "rows": rows, "leaks": leak_rows(rows), "built": now.isoformat()}
+
+
+def leak_rows(rows: list[dict], limit: int = 40) -> list[dict]:
+    """Headlines of the feeds that report a leak, rumour, set scoop or behind-the-scenes detail, newest first. They are
+    still ordinary feed rows: HARD_SKIP and the promo filter ran in feed_rows(), and the writer is told they are unconfirmed."""
+    found = [r for r in rows if LEAKS.search(r.get("title", ""))]
+    return sorted(found, key=lambda r: r.get("published", ""), reverse=True)[:limit]
 
 
 def radar(cfg: Config, wl: dict, refresh: bool = False) -> dict:

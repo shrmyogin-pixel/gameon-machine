@@ -1,0 +1,9 @@
+# Keep Claude Code's searches and context small: generated output, caches and environments.
+data/
+.venv/
+assets/
+movie_work/
+__pycache__/
+*.pyc
+.pytest_cache/
+voices/

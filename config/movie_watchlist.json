@@ -5,6 +5,9 @@
     "feed_hours": 96,
     "min_critics": 10,
     "talk_entities": "Marvel|MCU|Avengers|Doomsday|Spider-Man|Spider-Verse|X-Men|Deadpool|Wolverine|Fantastic Four|Doctor Doom|Batman|Superman|Supergirl|Joker|DCU|James Gunn|Justice League|Bond|007|Star Wars|Mandalorian|Dune|Nolan|Odyssey|Villeneuve|Fincher|Tarantino|Spielberg|Scorsese|Cameron|Avatar|Pattinson|Zendaya|Tom Holland|Downey|Tom Cruise|Mission: Impossible|DiCaprio|Brad Pitt|Timoth[eé]e Chalamet|Margot Robbie|Ryan Gosling|Keanu|John Wick|Harry Potter|Lord of the Rings|Gollum|Middle-earth|Jurassic|Godzilla|Kong|Pixar|Toy Story|Shrek|Frozen|Zootopia|Fast & Furious|Hunger Games|Transformers|Alien|Predator|Oscars?|Academy Award|Golden Globe|Rajamouli|Shah Rukh|Ramayana|Rocky|Top Gun|Barbie|Oppenheimer|Wicked|Minecraft|Mario|Zelda|Street Fighter|Mortal Kombat|Sinners|Ryan Coogler|Black Panther|Thor|Hulk|Iron Man|Captain America",
+    "_film_repeat_days": "0 = no cross-angle ban: a film may get Shorts of different angles; the same film + the same angle is still refused unless the source article is new. N > 0 = a film gets no Short of any angle for N days.",
+    "_sparse": "sparse_fallback: when a feed bucket has fewer than sparse_rows fresh rows, its own film list (catalog) is added behind them, still passing every duplicate / year / footage / source check. catalog_fallback = always.",
+    "sparse_fallback": true, "sparse_rows": 2,
     "catalog_fallback": false, "film_repeat_days": 0, "web_image_search": false, "dailymotion_any_account": true, "dailymotion_accounts": ["FilmAffinity", "Movieplayer.it", "Trailers y Estrenos", "JustWatch", "National World - Film & TV Clips & Trailers", "Moviepilot", "FILMSTARTS", "PremiereFR", "MyMovies_International", "Hipertextual", "xataka", "Filmow", "NME", "Evening Standard"], "scene_repeat_days": 14, "competitors": ["ScreenRant", "NewRockstars", "screencrush", "HeavySpoilers", "Looper", "Cinemablend", "CinemaWins"],
     "angles": {"Dunkirk": {"note": "why the whole film feels like a ticking clock, through its sound (the ticking watch, the rising-tone illusion) and its pacing; not a summary. The hook itself must say it feels like a ticking clock or countdown.", "hook_words": "tick|clock|countdown"}},
     "not_footage": {"Joker": ["Folie"], "Dune": ["Part Two", "Part Three", "Prophecy"], "Godzilla Minus One": ["Minus Zero"], "Blade Runner": ["2049", "2099"]},
@@ -32,7 +35,8 @@
     "Screen Rant Movies": "https://screenrant.com/feed/movies/",
     "The Direct": "https://thedirect.com/rss",
     "IGN Movies": "https://feeds.feedburner.com/ign/movies-articles",
-    "CBR": "https://www.cbr.com/feed/category/movies/",
+    "CBR": "https://www.cbr.com/feed/category/movies/"
+,
     "The Wrap": "https://www.thewrap.com/feed/",
     "The Playlist": "https://theplaylist.net/feed/",
     "CinemaBlend": "https://www.cinemablend.com/rss/topic/news/movies",
@@ -42,7 +46,10 @@
     "Anime News Network": "https://www.animenewsnetwork.com/all/rss.xml",
     "Disney Company": "https://thewaltdisneycompany.com/feed/",
     "Sundance": "https://www.sundance.org/feed/",
-    "PR Newswire Film": "https://www.prnewswire.com/rss/entertainment-media-latest-news/film-latest-news-list.rss"
+    "PR Newswire Film": "https://www.prnewswire.com/rss/entertainment-media-latest-news/film-latest-news-list.rss",
+    "Bleeding Cool": "https://bleedingcool.com/movies/feed/",
+    "Discussing Film": "https://discussingfilm.net/feed/",
+    "ComingSoon": "https://www.comingsoon.net/feed"
   },
   "buckets": [
     {
@@ -71,7 +78,7 @@
       ],
       "must": "talk",
       "feed_rows": 7,
-      "keywords": "cast|casting|joins|to star|to direct|confirm|reveal|says|explains|update|first look|trailer|teaser|tv spot|sequel|reboot|return|in talks|frontrunner|screen test|rumou?r|report|pledges|plans|delay|wraps|filming",
+      "keywords": "cast|casting|joins|to star|to direct|confirm|reveal|says|explains|update|first look|trailer|teaser|tv spot|sequel|reboot|return|in talks|frontrunner|screen test|rumou?r|report|pledges|plans|delay|wraps|filming|leaks?|leaked|rumou?rs?|reportedly|scoop|insiders?|spotted filming|set (photos?|videos?|footage|leaks?)",
       "films": []
     },
     {
@@ -93,7 +100,7 @@
         "PR Newswire Film"
       ],
       "must": "talk",
-      "keywords": "first look|teaser|trailer|tv spot|set photos?|filming|wraps|release date|update|everything we know|runtime|tickets|pre-?sales?|footage",
+      "keywords": "first look|teaser|trailer|tv spot|set photos?|filming|wraps|release date|update|everything we know|runtime|tickets|pre-?sales?|footage|leaks?|leaked|rumou?rs?|reportedly|scoop|insiders?|spotted filming|set (photos?|videos?|footage|leaks?)",
       "sections": [
         "Premise",
         "Cast",
@@ -352,6 +359,9 @@
       "name": "cinema_experiments",
       "badge": "ON-SET EXPERIMENTS",
       "evergreen": true,
+      "feeds": ["Collider", "Screen Rant", "/Film", "Den of Geek", "CinemaBlend", "The Direct", "Bleeding Cool", "Discussing Film", "ComingSoon"],
+      "keywords": "behind[- ]the[- ]scenes|on[- ]set|set (visit|photos?|videos?|footage)|unscripted|improvis|practical effects?|in[- ]camera|stayed in character|method act|real reaction|not told|trick|stunts?|trained for|filming",
+      "feed_rows": 3,
       "sections": ["Filming", "Principal photography", "Production", "Casting", "Preparation", "Special effects", "Visual effects", "Effects", "Cinematography", "Stunts", "Design"],
       "films": ["Alien (film)", "Apollo 13 (film)", "Inception", "The Matrix", "Interstellar (film)", "2001: A Space Odyssey", "Gravity (2013 film)", "Tenet (film)", "Cast Away"]
     },
