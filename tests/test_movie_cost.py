@@ -8,7 +8,7 @@ from unittest import mock
 from clipper import movie, movie_batch
 from clipper.config import load_config
 
-LIVE = ("critic_consensus", "audience_split", "micro_essay", "aged_audit", "ending_explained")
+LIVE = ("critic_consensus", "micro_essay", "ending_explained", "cult_comeback")
 
 
 def source(text="t", title="Film"):
@@ -39,9 +39,9 @@ class CatalogFallback(unittest.TestCase):
     def test_trending_film_comes_first_then_the_list(self):
         film = {"article": "Hot Film", "year": "2020", "title": "Hot Film", "parts": {"velocity": 1.0, "recency": 1.0, "buzz": 1.0}}
         with mock.patch.object(movie.movie_trends, "describe", return_value="trending"):
-            got = movie.trending_articles(self.wl, self.by["aged_audit"], {"films": [film]})
+            got = movie.trending_articles(self.wl, self.by["cult_comeback"], {"films": [film]})
         self.assertEqual(got[0][0], "Hot Film")
-        self.assertEqual([a for a, _ in got[1:]], self.by["aged_audit"]["films"])
+        self.assertEqual([a for a, _ in got[1:]], self.by["cult_comeback"]["films"])
 
 
 class CheapGateFirst(unittest.TestCase):
@@ -109,9 +109,9 @@ class WriterGuidance(unittest.TestCase):
     def test_prompt_states_the_total_and_body_ranges(self):
         wl = movie.load_watchlist()
         text = movie.build_prompt(load_config(), wl, "score_sound", [source()], {"pattern": "p", "id": "i"}, [])
-        self.assertIn("110-130 words in all", text)      # aim: 5 words inside the 105-135 limits
+        self.assertIn("115-128 words in all", text)      # the aim; 105-135 is still accepted
         self.assertIn("hook 9 words at most", text)
-        self.assertIn("105-121 words", text)             # 105 + a 5-word hook = 110; 121 + a 9-word hook = 130
+        self.assertIn("110-119 words", text)             # 110 + a 5-word hook = 115; 119 + a 9-word hook = 128
         self.assertIn("3-12 words", text)
 
 
@@ -211,7 +211,7 @@ class ClaudeFirstBuckets(unittest.TestCase):
         wl = movie.load_watchlist()
         claude = {b["name"] for b in wl["buckets"] if b.get("writer_provider") == "claude"}
         self.assertEqual(claude, {"showdown", "score_sound", "post_credits", "director_signature", "quote_origins"})
-        self.assertEqual(len(wl["buckets"]), 26)
+        self.assertEqual(len(wl["buckets"]), 30)
 
 
 def movie_editor_error(message):

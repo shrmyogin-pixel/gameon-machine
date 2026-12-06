@@ -97,6 +97,8 @@ voice_ref = "voices/my_voice.wav"    # your voice sample (kept out of git)
 # RunPod GPU cloning: see pod/README.md for the line to put here.
 voice_clone_command = ['.venv\Scripts\python.exe', "-m", "clipper", "runpod", "voice", "--ref", "{ref}", "--text-file", "{text_file}", "--out", "{out}"]
 voice_clone_timeout = 900
+brief = true                       # plan each Short BEFORE the writer (clipper/movie_brief.py): facts, angle, hook ideas; cached 12 h
+research_search = true             # the plan also gets one Google-grounded Gemini search (buzz, release / streaming); false = off
 # writer_attempts = 3                # sources the writer is shown per slot (default 3; critic_consensus and talk_of_town get 5 unless this is set)
 # Where the final movie render runs: "local" (this PC, h264_qsv) or "runpod" (NVENC on your Pod while
 # pod/voice_worker.py is running there, otherwise this PC at once). One render at a time either way.
@@ -122,6 +124,7 @@ api_timeout = 90             # seconds one model call may take before the next m
 # Claude quota is kept for last: Nemotron (Nano, then Ultra on a failed check) and Gemini write first; every check after
 # the writer is the same whoever answered. A provider with no key or a failing call is skipped (cooldown) at no cost.
 writer = ["nemotron", "gemini", "claude", "openrouter"]
+research = ["gemini", "nemotron", "openrouter", "claude"]   # the story plan before the writer: cheap models first, Claude last
 vet = ["gemini", "claude", "openrouter"]        # frames: Gemini first, Claude only if it fails
 screen = ["nemotron", "gemini", "openrouter"]   # the cheap pre-screen: Nano first, never Claude
 

@@ -5,6 +5,7 @@ Roles and their default chains (override in config.toml with `[llm] writer = ["c
   writer  the movie script writer         claude -> nemotron (Nano, then Ultra) -> gemini -> openrouter (free only)
   vet     the frame / picture check       gemini -> claude -> openrouter (only providers that can look at pictures)
   screen  the cheap pre-screen of sources nemotron (Nano) -> gemini (flash-lite) -> openrouter
+  research the story plan made before the writer (movie_brief.py)   gemini -> nemotron (Nano) -> openrouter -> claude
 
 How it behaves:
   * ask() tries the providers in order and returns the first reply that `accept` likes. A provider that fails is put on
@@ -36,6 +37,7 @@ DEFAULT_CHAINS: dict[str, tuple[str, ...]] = {
     "writer": ("claude", "nemotron", "gemini", "openrouter"),
     "vet": ("gemini", "claude", "openrouter"),
     "screen": ("nemotron", "gemini", "openrouter"),
+    "research": ("gemini", "nemotron", "openrouter", "claude"),     # the story plan before the writer: Claude only as a last resort
 }
 CAN_SEE = {"claude", "gemini", "openrouter"}        # providers that can judge pictures (openrouter: free vision models, if any)
 LONG, SHORT, BRIEF = 1800.0, 120.0, 20.0            # cooldown seconds
@@ -54,12 +56,12 @@ def _claude(cfg: Config, role: str, prompt_for: Callable[[str], str], folder: Pa
 def _nemotron(cfg: Config, role: str, prompt_for: Callable[[str], str], folder: Path, images: list) -> str:
     from . import nemotron
     text = prompt_for("")
-    return nemotron.chat_nano(cfg, text) if role == "screen" else nemotron.call_nemotron_writer(cfg, text)
+    return nemotron.chat_nano(cfg, text) if role in ("screen", "research") else nemotron.call_nemotron_writer(cfg, text)
 
 
 def _gemini(cfg: Config, role: str, prompt_for: Callable[[str], str], folder: Path, images: list) -> str:
     from . import gemini
-    model = {"screen": gemini.fast_model(), "writer": gemini.text_model()}.get(role, "")
+    model = {"screen": gemini.fast_model(), "writer": gemini.text_model(), "research": gemini.text_model()}.get(role, "")
     return gemini.chat(cfg, prompt_for("the attached images"), images, model=model)
 
 

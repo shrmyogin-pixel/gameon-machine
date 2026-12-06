@@ -82,6 +82,30 @@ def chat(cfg: Config, prompt: str, images: list | tuple = (), model: str = "", t
     return clean_reply(text)
 
 
+def search(cfg: Config, prompt: str, model: str = "") -> str:
+    """One call with Google Search grounding (Gemini's native endpoint): current news, release and streaming context.
+    Returns the reply text; raises EditorError on any failure (no key, HTTP error, empty reply)."""
+    key = _env("GEMINI_API_KEY")
+    if not key:
+        raise EditorError("GEMINI_API_KEY is not set (.env or environment)")
+    base = _env("GEMINI_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
+    base = base[:-len("/openai")] if base.endswith("/openai") else base
+    guard_url(base)
+    body = json.dumps({"contents": [{"parts": [{"text": prompt}]}], "tools": [{"google_search": {}}],
+                       "generationConfig": {"temperature": 0}}).encode("utf-8")
+    req = urllib.request.Request(f"{base}/models/{model or text_model()}:generateContent", data=body, method="POST",
+                                 headers={"x-goog-api-key": key, "Content-Type": "application/json"})
+    data = _open(cfg, req)
+    try:
+        parts = data["candidates"][0]["content"]["parts"]
+        text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
+    except (KeyError, IndexError, TypeError):
+        raise EditorError("gemini search reply had no text")
+    if not text.strip():
+        raise EditorError("gemini search returned an empty reply")
+    return clean_reply(text)
+
+
 def models(cfg: Config) -> list[str]:
     """The model ids this key can use (without the 'models/' prefix)."""
     data = _open(cfg, _request("/models"))

@@ -157,7 +157,7 @@ class Refill(unittest.TestCase):
              mock.patch.object(movie, "history", return_value=[]),              mock.patch.object(movie.movie_learn, "bucket_stats", return_value={}):
             queue = movie.run_tts(cfg, 4, dry_run=True)
         self.assertEqual(len(queue["drafts"]), 4)
-        self.assertEqual(made, ["hype_watch", "showdown", "score_sound", "post_credits"])
+        self.assertEqual(made, ["hype_watch", "showdown", "score_sound", "budget_vs_gross"])
         self.assertEqual([f[0] for f in queue["failed"]], ["talk_of_town"])
 
     def test_one_bucket_can_fill_several_slots(self):

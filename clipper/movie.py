@@ -24,6 +24,7 @@ from . import competitor_intel, db, factcheck, hookbank, movie_learn, movie_tren
 from .config import PROJECT_ROOT, Config, expand_path
 from .hookscore import banned_in, closer_banned, names_subject, opener_of, rank_hooks, words_of
 from .lifecycle import clean_link, story_keys
+from . import movie_brief
 from .profanity import mask
 
 log = logging.getLogger("clipper")
@@ -32,11 +33,12 @@ WATCHLIST_FILE = PROJECT_ROOT / "config" / "movie_watchlist.json"
 # in batch order: the talk of the town first, then deep dives, then the older catalogue formats
 # The order is also the rotation order (see rotation_start): news-driven and history-driven buckets alternate, so any
 # 7 in a row mix both.
-BUCKET_NAMES = ("talk_of_town", "hype_watch", "showdown", "score_sound", "post_credits", "director_signature",
-                "actor_spotlight", "quote_origins", "alternate_cut", "true_story", "fan_theories",
-                "announcements_roundup", "casting_what_if", "critic_consensus", "audience_split", "micro_essay",
-                "production_design", "filming_locations", "global_cinema", "aged_audit", "cult_comeback", "easter_eggs", "ending_explained", "box_office_news",
-                "cinema_experiments", "comic_vs_screen")
+BUCKET_NAMES = ("talk_of_town", "hype_watch", "showdown", "score_sound", "budget_vs_gross", "post_credits",
+                "director_signature", "actor_spotlight", "quote_origins", "practical_stunts", "alternate_cut",
+                "true_story", "fan_theories", "announcements_roundup", "casting_what_if", "film_connections",
+                "critic_consensus", "micro_essay", "production_design", "filming_locations", "franchise_order",
+                "global_cinema", "cult_comeback", "trailer_poster_breakdown", "easter_eggs", "awards_trivia",
+                "ending_explained", "cinema_experiments", "cast_reunions", "comic_vs_screen")
 DEFAULT_COUNT = 7              # Shorts per run of movie.bat / movie7.bat
 ROTATION_FILE = "movie_rotation_state.json"
 MAX_COUNT = 30                 # Shorts one batch may ask for; buckets are cycled to reach it
@@ -109,6 +111,48 @@ GATES["quote_origins"] = (
                 r"originat\w*|suggested|coined|(?:actor|he|she|they) (?:added|said|came up with)|rewr\w+|screenwriter|wrote the line)\b",
                 re.I), 1, "the source does not say where the line came from"),
 )
+MONEY = re.compile(r"[$£€₹]\s?\d[\d,.]*\s?(?:million|billion|crore|m\b|bn\b)?|\b\d[\d,.]*\s?(?:million|billion|crore)\b", re.I)
+GATES["budget_vs_gross"] = (
+    (re.compile(r"\b(?:budget\w*|cost (?:of|about|around|an estimated)|production costs?|financ\w+|spent|invested)\b", re.I), 1,
+     "the source gives no budget"),
+    (MONEY, 2, "the source gives no budget or gross figures"),
+    (re.compile(r"\b(?:gross\w*|box[- ]office|earned|opening weekend|worldwide|profit\w*|loss(?:es)?|flop\w*|bomb\w*|write-?down)\b",
+                re.I), 1, "the source gives no box-office result"),
+)
+GATES["practical_stunts"] = (
+    (re.compile(r"\b(?:stunts?|stunt ?(?:men|women|doubles?|coordinators?|performers?)|practical (?:effects?|stunts?)|in[- ]camera|"
+                r"no CGI|without CGI|performed (?:his|her|their) own|real (?:cars?|planes?|helicopters?|trains?|explosions?|fires?)|"
+                r"wire[- ]work|harness(?:ed)?|rehears\w+|trained for|crash(?:ed|es)?|jump(?:ed|s)?|dangl\w+|free[- ]?fall|"
+                r"helicopters?|motorcycles?|car chases?)\b", re.I), 3, "the source describes no real stunt"),
+)
+GATES["franchise_order"] = (
+    (re.compile(r"\b(?:chronolog\w+|release order|in order|timeline|prequels?|sequels?|reboots?|set (?:before|after)|takes? place|"
+                r"first film|second film|third film|instal?lments?|phase|entries|spin-?offs?|trilogy|series)\b", re.I), 3,
+     "the source gives no order or timeline of the films"),
+)
+GATES["film_connections"] = (
+    (re.compile(r"\b(?:cameos?|shared universe|same universe|connected (?:to|universe)|crossovers?|spin-?offs?|tie-?ins?|"
+                r"references? to|callbacks?|appears? (?:briefly )?in|reunit\w+|re-?team\w*|recurring|frequent collaborat\w+|"
+                r"previously worked|worked together|returns? (?:as|to)|prequels?|sequels?|universe|link(?:s|ed)? (?:to|with)|"
+                r"connections?)\b", re.I), 3, "the source names no link to another film"),
+)
+GATES["trailer_poster_breakdown"] = (
+    (re.compile(r"\b(?:trailers?|teasers?|posters?|billboards?|marketing|promotional|campaigns?|viral|first[- ]look|unveiled|"
+                r"premiered|footage|taglines?|key art|screened|advertis\w+)\b", re.I), 3, "the source describes no trailer or poster"),
+)
+GATES["awards_trivia"] = (
+    (re.compile(r"\b(?:Academy Awards?|Oscars?|Golden Globes?|BAFTAs?|Palme d'Or|Cannes|Venice|Sundance|Emmys?|nominat\w+|snub\w*|"
+                r"record|ceremony|Best (?:Picture|Director|Actor|Actress|Supporting|Screenplay|Score|Cinematography)|campaign\w*|"
+                r"upset|awarded|honou?rs?)\b", re.I), 4, "the source names no award or nomination"),
+)
+GATES["cast_reunions"] = (
+    (re.compile(r"\b(?:reunit\w+|re-?team\w*|together again|back together|reprise\w*|returns? (?:as|to)|worked together|"
+                r"previously (?:worked|appeared)|(?:second|third) collaboration|frequent collaborat\w+|collaborat\w+|co-?star\w*|"
+                r"follow-?up|previous film|first time since|years after)\b", re.I), 2, "the source names no cast or crew reunion"),
+)
+# a reunion Short is about careers only: never relationships, family, health or money
+PRIVATE_LIFE = re.compile(r"\b(?:dating|divorce\w*|married|marriage|affair|pregnan\w+|rehab|feud\w*|girlfriend|boyfriend|wife|husband|"
+                          r"wedding|engaged|custody|lawsuit|arrest\w*|illness|cancer|addict\w*|bankrupt\w*)\b", re.I)
 # fewer critic / outlet names than this in the source cannot give the 10 critics a critic_consensus script needs
 CRITIC_FLOOR = 5
 CRITIC_NAME = re.compile(r"\b[A-Z][\w.'\u2019-]+(?: [A-Z][\w.'\u2019-]+)+ (?:of|from|writing|wrote|called|described|praised|criticized|"
@@ -122,6 +166,20 @@ CRITIC_OUTLET = re.compile(r"\b(?:Variety|The Hollywood Reporter|Rolling Stone|T
 # a rejection the writer cannot fix by trying again: the SOURCE lacks what the bucket needs
 SOURCE_BOUND = re.compile(r"the source (?:says nothing|describes no|has no|names no|does not)", re.I)
 SCRIPT_ANGLE = {
+    "budget_vs_gross": (re.compile(r"\b(budget|million|billion|crore|grossed|gross|box office|earned|cost|profit|loss|flop)\b", re.I),
+                        "the script must give what the film cost and what it earned"),
+    "practical_stunts": (re.compile(r"\b(stunt\w*|practical|real|performed|risk\w*|rehears\w+|trained|crash\w*|jump\w*|harness\w*)\b", re.I),
+                         "the script must be about a real stunt or practical effect"),
+    "franchise_order": (re.compile(r"\b(order|first|then|before|after|chronolog\w+|timeline|release|watch|prequel|sequel|start)\b", re.I),
+                        "the script must give the watch order"),
+    "film_connections": (re.compile(r"\b(cameo|connect\w*|link\w*|universe|same|crossover|returns?|appears?|reference\w*|tie)\b", re.I),
+                         "the script must name the link between the films"),
+    "trailer_poster_breakdown": (re.compile(r"\b(trailer|teaser|poster|billboard|marketing|frame|shot|campaign|footage|tagline)\b", re.I),
+                                 "the script must be about the trailer, teaser or poster"),
+    "awards_trivia": (re.compile(r"\b(Oscar\w*|Academy|Golden Globe\w*|BAFTA\w*|Cannes|award\w*|nominat\w+|won|win|snub\w*|record|category)\b", re.I),
+                      "the script must tell the awards story"),
+    "cast_reunions": (re.compile(r"\b(reunit\w+|together|again|back|returns?|worked|before|collaborat\w+|previous|first time since)\b", re.I),
+                      "the script must say who worked together before and again now"),
     "quote_origins": (re.compile(r"\b(line|lines|quote|quotes|said|says|improvis\w*|ad-?lib\w*|scripted|catchphrase|wrote|words|"
                                  r"dialogue|saying)\b", re.I), "the script must be about a famous line and where it came from"),
     "filming_locations": (re.compile(r"\b(filmed|shot|location|locations|on location|set up|town|city|island|castle|beach|desert|"
@@ -168,7 +226,7 @@ DRY = re.compile(r"\bis (?:a|an) (?:\d{4}|american|british|indian|korean|japanes
 
 HOOK_MAX_WORDS = 9
 HOOK_MIN_WORDS = 5
-WORD_CUSHION = 5               # the writer aims 5 words inside the 105-135 limits (110-130), so a miscount cannot fail the check
+TARGET_MIN_WORDS, TARGET_MAX_WORDS = 115, 128    # what the writer aims for (hook + script_body); 105-135 is still accepted
 CLOSING_MAX_WORDS = 12
 
 
@@ -538,9 +596,9 @@ def feed_sources(cfg: Config, wl: dict, bucket: dict, radar: dict, now: datetime
     return out
 
 
-RELEASED_ONLY = ("critic_consensus", "audience_split", "ending_explained", "micro_essay", "aged_audit",
-                 "cinema_experiments", "true_story", "post_credits", "score_sound", "alternate_cut", "casting_what_if",
-                 "production_design", "cult_comeback", "filming_locations", "quote_origins")
+RELEASED_ONLY = ("critic_consensus", "ending_explained", "micro_essay", "cinema_experiments", "true_story", "post_credits",
+                 "score_sound", "alternate_cut", "casting_what_if", "production_design", "cult_comeback", "filming_locations",
+                 "quote_origins", "budget_vs_gross", "practical_stunts", "film_connections", "franchise_order", "awards_trivia")
 UPCOMING_ONLY = ("hype_watch",)
 
 
@@ -561,9 +619,9 @@ def trending_articles(wl: dict, bucket: dict, radar: dict, now: datetime | None 
         if name in UPCOMING_ONLY and released:                # "upcoming film" articles carry no year yet
             continue
         seen_by_public = bool(film.get("netflix") or film.get("box_office")) or (released and int(film["year"]) < year)
-        if name in ("ending_explained", "audience_split") and not seen_by_public:
+        if name == "ending_explained" and not seen_by_public:
             continue
-        if name in ("aged_audit", "cult_comeback") and int(film["year"]) >= year:
+        if name == "cult_comeback" and int(film["year"]) >= year:
             continue
         if name == "easter_eggs" and not (film.get("eggs") or film.get("box_office") or film.get("netflix")):
             continue
@@ -737,8 +795,6 @@ def _with_article(row: Source, timeout: float, limit: int) -> Source:
 def source_gap(bucket: str, sources: list) -> str:
     """Why these sources cannot carry this bucket ('' = they can), checked before Claude is asked."""
     text = " ".join(s.text for s in sources)
-    if bucket == "audience_split" and not (CRITIC_AGGREGATE.search(text) and AUDIENCE_MEASURE.search(text)):
-        return "no critic aggregate plus audience measure in the source"
     if bucket == "critic_consensus" and not CRITIC_AGGREGATE.search(text):
         return "no critic aggregate in the source"
     if bucket == "critic_consensus":
@@ -768,24 +824,28 @@ def source_gap(bucket: str, sources: list) -> str:
 
 # ------------------------------------------------------------------ writer
 TASKS = {
+    "budget_vs_gross": "Tell the money story of this film as the source gives it: what it cost to make, what it earned or lost, and why the gap is surprising (a micro-budget hit, a surprise run or a costly flop). Use only figures that appear in the source and say which are reported estimates. If the source gives no budget or no result, reply with skip.",
+    "practical_stunts": "Show ONE real stunt or practical effect from this film as the source describes it: what the performers or crew actually did, the preparation or the risk, and what made it work on screen. Claim no stunt the source does not state. If the source describes no real stunt, reply with skip.",
+    "franchise_order": "Give the viewer the watch order for this franchise exactly as the source states it: the release order, where the chronological order differs, and the entry people most often skip or get wrong. Use titles and years from the source only. If the source gives no order or timeline, reply with skip.",
+    "film_connections": "Reveal ONE connection between this film and another film or universe that the source states: a cameo, a shared universe, a hidden link, or the same director and actor pairing across films. Name both films and the link. If the source states no such link, reply with skip.",
+    "trailer_poster_breakdown": "Break down what the trailer, teaser or poster of this film showed or hid, as the source describes it: a detail, a framing choice, a tonal shift or how the marketing was staged, and what it told audiences. Mark interpretation as interpretation. If the source describes no trailer, teaser or poster, reply with skip.",
+    "awards_trivia": "Tell ONE awards story about this film from the source: a win, a snub, a record or an upset, with the ceremony, category and year as the source gives them, and the campaign or reaction around it. If the source names no award or nomination, reply with skip.",
+    "cast_reunions": "Report a reunion of cast or crew from the source: who worked together before, which film brings them together again, and what the earlier collaboration was. Career facts ONLY: never relationships, family, health, money troubles or any private life. If the source gives no professional reunion, reply with skip.",
     "filming_locations": "Show ONE real place where this film was shot, as the source describes it: where it is, what the filmmakers did there (a build, a closure, a stunt, a trick of the camera) and what the place looks like or is used for today (a tourist site, a museum, rebuilt, demolished, unchanged). Name only places and facts in the source; if the source gives no real place and no present-day detail, reply with skip.",
     "quote_origins": "Tell where ONE famous line of this film came from, exactly as the source states it: who said or wrote it, whether it was improvised, ad-libbed, changed or nearly cut, and what it became. Give the line in the words the source gives and never reword a quote from memory. If the source names no famous line or no origin for it, reply with skip.",
     "score_sound": "Tell ONE story about this film's music or sound that the source describes: who made it and the unusual thing they did (an instrument, a recording method, a sound made from something unexpected, a theme written a certain way, silence used on purpose) and what it does to the viewer. Name the composer or sound designer only as the source does. If the source says nothing concrete about the score or sound, reply with skip.",
     "alternate_cut": "Tell what was CUT, CHANGED or REPLACED in this film, as the source describes it: a deleted scene, an alternate or original ending, a reshoot, a change after test screenings or a studio demand. Say what the audience saw instead and, if the source says, why it changed. Say this contains spoilers. If the source describes no such change, reply with skip.",
     "casting_what_if": "A casting 'sliding doors' story: who was nearly cast, turned this part down or was replaced in this film, and who got it instead, exactly as the source states it. Say what the film might have been like only if the source says so; never invent how it would have gone. Never anything about private life. If the source names no alternative actor or casting change, reply with skip.",
     "production_design": "Show ONE prop, set, costume or build from this film that the source describes: what it was made of, its size or how long it took, and why the filmmakers made it real or by hand. Use only concrete details in the source. If the source describes no concrete prop, set or costume, reply with skip.",
-    "cult_comeback": "Tell how this film went from ignored or failed to loved: how it did at first (reception or box office, with figures only if the source gives them), then the revival the source describes (a cult following, a festival or midnight screening, a restoration or re-release, a critical reappraisal) and what changed. If the source describes no comeback, reply with skip.",
+    "cult_comeback": "Tell how this film went from ignored or failed to loved: how it did at first (reception or box office, with figures only if the source gives them), then the revival the source describes (a cult following, a festival or midnight screening, a restoration or re-release, a critical reappraisal) and what changed. If the source describes no comeback, reply with skip. It may also be a film that critics or audiences re-evaluated years later; say what changed their mind, as the source states it.",
     "comic_vs_screen": "Compare this superhero film with the comics it adapts: one or two CONCRETE differences (story, character, costume, fate or order of events) that the source states, what the comic did and what the film did instead. When there is a THE COMIC row, a difference is something its plot and the film's plot clearly tell differently; never treat something one of them just leaves out as a difference. Say which worked better ONLY by quoting what the source reports (a named critic, a filmmaker's reason, reception); otherwise lay out both sides and give no verdict of your own. Never describe a comic or a film detail from memory; reply with skip if the rows show no actual difference.",
     "announcements_roundup": "Choose 4 or 5 DIFFERENT upcoming movies from the rows, each from a row that is itself news about that unreleased film (never a streaming, home-release or old-film story). For each give what its row states: release date or window, main cast, director. List them in 'films' with the row id of each in 'source_ids' (same order).",
-    "critic_consensus": "Sum up what critics praised AND what they criticised about this released film. In 'critics' list every critic or publication named in the source whose argument you used or weighed: at least {min_critics}, at most 20, each as {{\"name\": ..., \"stance\": \"positive\" | \"negative\" | \"mixed\", \"point\": ...}}. Names must be written exactly as in the source. Include at least two negative or mixed points. If the source names fewer than {min_critics}, reply with skip.",
-    "audience_split": "Contrast the critics' score with the audience measure (CinemaScore, PostTrak or audience score), name both with their numbers, then explain the likely reasons for the gap using only what the source says. If critics and audiences did not really disagree, reply with skip.",
+    "critic_consensus": "Sum up what critics praised AND what they criticised about this released film. In 'critics' list every critic or publication named in the source whose argument you used or weighed: at least {min_critics}, at most 20, each as {{\"name\": ..., \"stance\": \"positive\" | \"negative\" | \"mixed\", \"point\": ...}}. Names must be written exactly as in the source. Include at least two negative or mixed points. If the source names fewer than {min_critics}, reply with skip. If the source ALSO gives an audience measure (CinemaScore, PostTrak or audience score), contrast it with the critics' score and name both with their numbers.",
     "micro_essay": "A craft lesson on exactly ONE technique of this film: lighting, editing, framing or sound. Put it in 'technique'. Explain what the filmmakers did and what it does to the viewer. About 45 seconds.",
     "global_cinema": "Spotlight this non-Hollywood / international film (Indian, Korean, Japanese or another country): what it is, who made it, and the context that makes it matter. If the row is not about such a film, reply with skip.",
-    "aged_audit": "Re-evaluate this film after release, or compare an early casting or script plan with the final cut, using only what the source says.",
     "easter_eggs": "Point out hidden details, references and callbacks the source describes, in order. If the source describes none, reply with skip.",
     "ending_explained": "Explain this film's ending (or post-credits scene) clearly. State what happens, then what it means; mark interpretation as interpretation. This contains spoilers.",
     "cinema_experiments": "Tell ONE behind-the-scenes filmmaking experiment from this film that the source itself describes. Put its type in 'experiment': 'reaction' (a real, unscripted actor reaction that stayed in the cut), 'preparation' (an unusual actor preparation or method experiment) or 'illusion' (a director's practical camera, set or physics trick). Say what they did, why, and what the viewer sees on screen because of it. If the source only says something is rumoured or reported, say so. State a weight change or risky preparation only as a fact, never as something to admire or copy. If the only story involves injury, real distress, abuse, mistreatment or harm to an animal, reply with skip. If the hook pattern's angle does not fit what happened, keep its shape but tell the truth.",
-    "box_office_news": "Analyse this casting, delay or box-office story: what happened, the figures given, and why it matters. If the row is gossip with no film news, reply with skip.",
     "talk_of_town": "This is the movie story everyone is talking about right now (casting, a director's plan, a sequel, a reboot, a reveal). Say what happened, what is CONFIRMED versus only reported or rumoured (say 'reportedly' for the latter), and why fans care. In 'films' list FIRST the film or project the story is about, exactly as the source names it, then up to 3 released films the source names that can show it on screen (for an untitled or unreleased project, the franchise's or the person's earlier films). If the row is gossip about a private life or has no film news, reply with skip.",
     "hype_watch": "Everything we know so far about this UPCOMING film people are excited about: the confirmed cast, premise, director, release date and the latest update, only as the source states them. Mark rumours and leaks as such. End on what is still unknown. If the source is about a film already released, reply with skip.",
     "showdown": "Compare 3 to 5 actors who played this same role, in release order: for each, the film and year and ONE concrete thing the source says made that version different (tone, costume, reception, box office, a casting story). Do not crown a winner unless the source itself ranks them; let the viewer decide. Name the role or franchise in the hook. In 'films' list one film per actor, exactly as the source names it, and in 'actors' each actor's full name in the SAME order; say every actor's name in the script when their part starts (the footage changes to their film at that word).",
@@ -802,7 +862,7 @@ VOICE RULES:
 {voice}
 
 BUCKET: {bucket}
-TASK: {task}{angle}{competitors}
+TASK: {task}{angle}{competitors}{brief}
 
 TREND SIGNALS (why this was picked; do not quote them in the script):
 {signals}
@@ -844,15 +904,15 @@ def angle_note(wl: dict, sources: list) -> str:
 
 
 def build_prompt(cfg: Config, wl: dict, bucket: str, sources: list, pattern: dict, openers: list[str],
-                 notes: str = "") -> str:
+                 notes: str = "", brief: str = "") -> str:
     s = settings(cfg)
     voice = (PROJECT_ROOT / "voice.md").read_text(encoding="utf-8")
     rows = "\n\n".join(f"--- id {x.id} | {x.outlet} | {x.title}\n{x.text}" for x in sources)
     return PROMPT.format(voice=voice, bucket=bucket, task=TASKS[bucket].format(min_critics=wl["settings"]["min_critics"]),
-                         angle=angle_note(wl, sources), competitors=notes,
+                         angle=angle_note(wl, sources), competitors=notes, brief=brief,
                          signals="\n".join(f"id {x.id}: {x.signals.get('why', 'none')}" for x in sources[:8]),
-                         rows=rows, bmin=int(s["script_min_words"]) + WORD_CUSHION - HOOK_MIN_WORDS, bmax=int(s["script_max_words"]) - WORD_CUSHION - HOOK_MAX_WORDS,
-                         total_min=int(s["script_min_words"]) + WORD_CUSHION, total_max=int(s["script_max_words"]) - WORD_CUSHION,
+                         rows=rows, bmin=TARGET_MIN_WORDS - HOOK_MIN_WORDS, bmax=TARGET_MAX_WORDS - HOOK_MAX_WORDS,
+                         total_min=TARGET_MIN_WORDS, total_max=TARGET_MAX_WORDS,
                          pattern=pattern["pattern"], pattern_id=pattern["id"],
                          openers=", ".join(f'"{o}"' for o in openers) or "(none yet)")
 
@@ -862,6 +922,19 @@ def _text(d: dict, key: str, lo: int, hi: int) -> str:
     if not isinstance(v, str) or not lo <= len(v.strip()) <= hi:
         raise MovieError(f"'{key}' must be a string of {lo}-{hi} characters")
     return mask(v.strip())
+
+
+def _description(d: dict) -> str:
+    """One line, at most 90 characters: a longer one is cut at a word, a missing or tiny one falls back to the headline."""
+    raw = d.get("description")
+    text = " ".join(raw.split("\n")[0].split()) if isinstance(raw, str) else ""
+    if len(text) < 5:
+        text = " ".join(str(d.get("headline") or "").split())
+    if len(text) > 90:
+        text = text[:90].rsplit(" ", 1)[0].rstrip(",;:- ")
+    if len(text) < 5:
+        raise MovieError("'description' must be a short sentence")
+    return mask(text)
 
 
 def _list(d: dict, key: str, lo: int, hi: int) -> list[str]:
@@ -911,9 +984,8 @@ def fact_problems(bucket: str, draft: Draft, data: dict, min_critics: int) -> li
             problems.append(f"needs {min_critics}-20 critics named in the source, got {len(names) - len(absent)}")
         if sum(str(c.get("stance")) in ("negative", "mixed") for c in draft.critics if isinstance(c, dict)) < 2:
             problems.append("needs the critics' complaints as well as their praise")
-    if bucket == "audience_split" and not (CRITIC_AGGREGATE.search(draft.script)
-                                           and re.search(r"\b(cinemascore|posttrak|audience)", draft.script, re.I)):
-        problems.append("the script must name both the critics' score and the audience measure")
+    if bucket == "cast_reunions" and PRIVATE_LIFE.search(draft.script):
+        problems.append("a reunion Short is about careers only: remove anything about private life")
     if bucket == "cinema_experiments":
         kind = str(data.get("experiment") or "").lower()
         if kind not in EXPERIMENTS:
@@ -947,8 +1019,7 @@ VAGUE = re.compile(r"won'?t believe|changed everything|what happened next|(?:thi
 
 
 # the narration ends on a lead-in the replayed hook completes; nothing wraps the Short up
-LOOP_END = re.compile(r"\b(?:why|because|how|when|if|so|that|what|where|until|unless|and|but|like|whether|which|asking|"
-                      r"ask|wonder|wondering|exactly|then|as|is)\s*\.\.\.\s*$", re.I)
+LOOP_END = re.compile(r"[A-Za-z0-9'\u2019]{2,}\s*\.\.\.\s*$")      # any unfinished lead-in ending on "..." (the prompt still asks for a connector)
 SIGN_OFF = re.compile(r"\bsubscri|\bfollow (?:and|for|us|me|along|the channel|cinema)|cinema ?spark|thanks? (?:you )?for "
                       r"watching|see you (?:next|soon)|stay tuned|in the comments|let (?:me|us) know|drop a comment", re.I)
 
@@ -1000,7 +1071,7 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
         raise MovieError("'score' must be a number 0-10")
     if VAGUE.search(chosen.hook):
         raise MovieError("the first hook is a vague tease; name what kind of thing the viewer is about to learn")
-    if DRY.search(chosen.hook) or not PULL.search(chosen.hook):
+    if DRY.search(chosen.hook):                     # only a real encyclopedia opener ("X is a 1982 film", "released in", "directed by")
         raise MovieError("the first hook reads like an encyclopedia line; open on a curiosity gap, a twist or a reaction")
     if opener_of(chosen.hook) in openers:
         raise MovieError("the first hook opens with words already used in this batch")
@@ -1022,9 +1093,8 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
     words = chosen.words + len(body.split())
     if not int(s["script_min_words"]) <= words <= int(s["script_max_words"]):
         raise MovieError(f"hook + script_body must be {s['script_min_words']}-{s['script_max_words']} words, got {words}; "
-                         f"aim for {int(s['script_min_words']) + WORD_CUSHION}-{int(s['script_max_words']) - WORD_CUSHION} "
-                         f"(script_body {int(s['script_min_words']) + WORD_CUSHION - chosen.words}-"
-                         f"{int(s['script_max_words']) - WORD_CUSHION - chosen.words} words after this hook)")
+                         f"aim for {TARGET_MIN_WORDS}-{TARGET_MAX_WORDS} "
+                         f"(script_body {TARGET_MIN_WORDS - chosen.words}-{TARGET_MAX_WORDS - chosen.words} words after this hook)")
     ids = d.get("source_ids") if name == "announcements_roundup" else [sources[0].id]
     by_id = {x.id: x for x in sources}
     if not isinstance(ids, list) or not ids or any(i not in by_id for i in ids):
@@ -1037,7 +1107,7 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
     reasons = [str(d.get("mature_reason") or "")] if d.get("mature") is True else []
     reasons += sorted({m.group(0).lower() for m in MATURE.finditer(" ".join(x.text for x in used))})
     script = chosen.hook if chosen.hook[-1] in ".!?" else chosen.hook + "."
-    description = _text(d, "description", 5, 90).splitlines()[0]
+    description = _description(d)
     draft = Draft(bucket=name, badge=bucket["badge"], sources=used, films=films, hook=chosen.hook,
                   hook_pattern=pattern["id"], script=f"{script} {body}", headline=_text(d, "headline", 8, 70),
                   title=_text(d, "title", 10, 60), description=description,
@@ -1237,13 +1307,24 @@ def write_draft(cfg: Config, wl: dict, bucket: dict, pattern: dict, openers: lis
             last = "the writer already refused this source for this bucket today"
             log.info("movie: %s: %s: %s (no new call)", name, first.title[:60], last)
             continue
+        brief_text = ""
+        if name != "announcements_roundup" and movie_brief.enabled(cfg):      # plan before writing; cheap models, cached
+            try:
+                brief_text = movie_brief.render(movie_brief.plan(cfg, wl, bucket, sources, radar, TASKS[name],
+                                                                 work_dir(cfg), about[0]))
+            except movie_brief.BriefGap as gap:
+                if not film:
+                    last = f"no usable story plan: {gap}"
+                    log.info("movie: %s: %s: %s (the writer is not asked)", name, first.title[:60], last)
+                    remember_skip(cfg, name, first.link)
+                    continue
         tried += 1
         covered = "" if name == "announcements_roundup" else earlier_note(past, about)
         if bucket.get("subject"):                      # a director or role: the writer picks the film, so tell it which are used
             covered += angle_repeat_note(past, name)
         leak = LEAK_NOTE if sources[0].signals.get("leak") else ""
         prompt = build_prompt(cfg, wl, name, sources, pattern, openers,
-                              radar.get("notes", "") + (radar.get("lessons") or {}).get(name, "") + covered + leak)
+                              radar.get("notes", "") + (radar.get("lessons") or {}).get(name, "") + covered + leak, brief_text)
         note = ""
         for _ in range(int(cfg.ai["retries"]) + 1):
             try:

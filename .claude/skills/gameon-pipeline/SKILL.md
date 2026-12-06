@@ -128,14 +128,16 @@ Movie Shorts only; every gaming rule above is unchanged.
 - comic_vs_screen (user's request): a superhero film against its comics; only differences the source states, a
   verdict only as the source reports it; film footage only, no comic panels. `pairs` in the watchlist gives each film its
   comic storyline article, so both plots are sources and both are credited.
-- Twenty-six buckets (`config/movie_watchlist.json`, `movie.BUCKET_NAMES`, in rotation order): talk_of_town, hype_watch,
-  showdown, score_sound (`SCORE & SOUND`), post_credits, director_signature, actor_spotlight, quote_origins
-  (`QUOTE ORIGINS`), alternate_cut
-  (`CUT FROM THE FILM`), true_story, fan_theories, announcements_roundup, casting_what_if (`CASTING WHAT-IF`),
-  critic_consensus, audience_split, micro_essay, production_design (`PROPS & SETS`), filming_locations (`FILMING LOCATIONS`), global_cinema, aged_audit,
-  cult_comeback (`CULT COMEBACK`), easter_eggs, ending_explained, box_office_news, cinema_experiments (pill
-  `ON-SET EXPERIMENTS`), comic_vs_screen (pill `COMIC VS FILM`). The five newer ones are history buckets (evergreen,
-  not trending) with their own source gates (`movie.GATES`) and script checks (`movie.SCRIPT_ANGLE`).
+- Thirty buckets (`config/movie_watchlist.json`, `movie.BUCKET_NAMES`, in rotation order): talk_of_town, hype_watch,
+  showdown, score_sound, budget_vs_gross (`BUDGET VS GROSS`), post_credits, director_signature, actor_spotlight,
+  quote_origins, practical_stunts (`REAL STUNTS`), alternate_cut, true_story, fan_theories, announcements_roundup,
+  casting_what_if, film_connections (`HIDDEN LINKS`), critic_consensus (now also the critics-vs-audience split), micro_essay,
+  production_design, filming_locations, franchise_order (`WATCH ORDER`), global_cinema, cult_comeback (now also the
+  re-evaluation angle), trailer_poster_breakdown (`TRAILER BREAKDOWN`), easter_eggs, awards_trivia, ending_explained,
+  cinema_experiments, cast_reunions (`CAST REUNION`, careers only), comic_vs_screen. audience_split, aged_audit and
+  box_office_news were merged into those. The history buckets have their own source gates (`movie.GATES`) and script
+  checks (`movie.SCRIPT_ANGLE`). Before the writer, `movie_brief.plan` makes a cached story plan (facts traceable to the
+  source, angle, hook ideas, 115-128 word target) with Gemini / Nemotron first; no usable plan means no writer call.
 - A batch is 7 Shorts by default (`movie.bat`, `movie7.bat`). The buckets rotate: each run takes the next 7 after where
   the last one stopped (`data/movie_rotation_state.json`, kept by bucket name; `--bucket` and `--dry-run` leave it alone;
   `[movie] rotation = false` goes back to review-ranked order). Past the end of the list it wraps.
@@ -216,8 +218,8 @@ Movie Shorts only; every gaming rule above is unchanged.
 - Facts only from RSS articles (news feeds, press wires, Disney press), English Wikipedia (credited, CC BY-SA 4.0),
   Wikidata (CC0) and, for comic_vs_screen, the Marvel / DC Database (Fandom, CC BY-SA 3.0, credited). Article text is
   read with trafilatura. Source check before voiceover.
-  critic_consensus needs 10-20 critics named in the source (`min_critics`); audience_split needs a critics' aggregate
-  and an audience measure. A slot that cannot meet its rule is skipped, never padded.
+  critic_consensus needs 10-20 critics named in the source (`min_critics`) and, when the source has an audience
+  measure, contrasts it with the critics' score. A slot that cannot meet its rule is skipped, never padded.
 - Each slot follows its own pattern from `data/hook_bank.json` (movie patterns are appended, nothing else is changed);
   no two hooks in a batch open the same way.
 - `voices/my_voice.wav` (not in git) is cloned only when `[movie] voice_clone_command` is set (`config.toml` points

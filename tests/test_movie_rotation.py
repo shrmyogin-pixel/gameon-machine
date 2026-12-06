@@ -49,9 +49,9 @@ class Rotation(unittest.TestCase):
     def state(self):
         return json.loads(movie.rotation_path(self.cfg).read_text(encoding="utf-8"))
 
-    def test_there_are_26_buckets_and_the_new_seven_are_in(self):
-        self.assertEqual(len(self.names), 26)
-        self.assertEqual(len(set(self.names)), 26)
+    def test_there_are_30_buckets_and_the_new_seven_are_in(self):
+        self.assertEqual(len(self.names), 30)
+        self.assertEqual(len(set(self.names)), 30)
         for name in NEW:
             self.assertIn(name, self.names)
         self.assertIn("cinema_experiments", self.names)
@@ -63,12 +63,12 @@ class Rotation(unittest.TestCase):
         seen = []
         for _ in range(4):
             seen += self.run_tts(7)
-        self.assertEqual(seen, [self.names[i % 26] for i in range(28)])
-        self.assertEqual(self.state()["next"], self.names[28 % 26])
+        self.assertEqual(seen, [self.names[i % 30] for i in range(28)])
+        self.assertEqual(self.state()["next"], self.names[28 % 30])
 
-    def test_every_bucket_is_reached_within_four_runs(self):
+    def test_every_bucket_is_reached_within_five_runs(self):
         seen = set()
-        for _ in range(4):
+        for _ in range(5):
             seen |= set(self.run_tts(7))
         self.assertEqual(seen, set(self.names))
 

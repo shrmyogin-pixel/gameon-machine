@@ -91,13 +91,13 @@ class MovieBat(unittest.TestCase):
         self.assertEqual(self.pod, ["up", "down"])                              # the Pod only lives for this batch
 
     def test_counts(self):
-        for args, want in ((["9"], "9"), (["10"], "10"), (["25"], "25"), (["30"], "30"), (["all"], "26"), (["FULL"], "26"), (["5"], "5")):
+        for args, want in ((["9"], "9"), (["10"], "10"), (["25"], "25"), (["30"], "30"), (["all"], "30"), (["FULL"], "30"), (["5"], "5")):
             self.assertEqual(self.run_bat(*args), 0, args)
             self.assertEqual(self.option("movie-tts", "--count"), want, args)
             self.assertNotIn(args[0], self.calls[1][self.calls[1].index("--hook-bank") + 2:], args)
         for name in ("movie9.bat", "movie10.bat"):
             self.assertEqual(self.run_bat(name=name), 0)
-            self.assertEqual(self.option("movie-batch", "--count"), "26")
+            self.assertEqual(self.option("movie-batch", "--count"), "30")
 
     def test_bad_counts_run_nothing(self):
         for bad in ("0", "31", "100", "abc"):
@@ -157,8 +157,10 @@ class Lineup(unittest.TestCase):
         names = [b["name"] for b in movie.plan_slots(self.wl["buckets"], n)]
         self.assertEqual(names, list(movie.BUCKET_NAMES))
         self.assertEqual(len(movie.plan_slots(self.wl["buckets"], 3)), 3)
-        more = [b["name"] for b in movie.plan_slots(self.wl["buckets"], n + 2)]
-        self.assertEqual(more[n:], list(movie.BUCKET_NAMES[:2]))
+        if n < movie.MAX_COUNT:                                   # past one each the buckets are cycled
+            more = [b["name"] for b in movie.plan_slots(self.wl["buckets"], n + 2)]
+            self.assertEqual(more[n:], list(movie.BUCKET_NAMES[:2]))
+        self.assertEqual(len(movie.plan_slots(self.wl["buckets"], 2)), 2)
         self.assertEqual(len(movie.plan_slots(self.wl["buckets"], 50)), movie.MAX_COUNT)
 
     def test_bucket_filter(self):
@@ -912,7 +914,7 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(draft.hashtags, ["#CinemaSpark", "#Film"])
         self.assertIn("@CinemaSparkTV", movie.follow_line(cfg))              # the written description keeps it
         plain = body.rsplit(" And", 1)[0]
-        for ending in (" Would you watch it again?", " And that is the story.", " The crew waited...",
+        for ending in (" Would you watch it again?", " And that is the story.", " The crew waited.",     # a lead-in must end on "..."
                        " Subscribe to see why...", " Thanks for watching and that is why..."):
             data["script_body"] = plain + ending
             with self.assertRaises(movie.MovieError, msg=ending):

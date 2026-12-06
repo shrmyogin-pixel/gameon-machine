@@ -154,6 +154,18 @@
       "films": ["Jaws (film)", "Psycho (1960 film)", "Interstellar (film)", "Star Wars (film)", "The Good, the Bad and the Ugly", "Joker (2019 film)", "The Lion King (1994 film)", "A Quiet Place", "Tenet (film)", "Dune (2021 film)", "Jurassic Park (film)", "Back to the Future", "Halloween (1978 film)", "Alien (film)"]
     },
     {
+      "name": "budget_vs_gross",
+      "badge": "BUDGET VS GROSS",
+      "evergreen": true,
+      "trending": true,
+      "catalog_fallback": true,
+      "feeds": ["Variety", "Deadline", "The Hollywood Reporter", "Collider", "Koimoi", "The Wrap", "Pinkvilla", "Filmibeat"],
+      "keywords": "box office|opening weekend|grosses|crosses \\$|milestone|delayed|pushed back|moves to 20|joins .{0,40}cast|cast as|budget|grossed|flop|bomb|surprise hit|cost \\$",
+      "sections": ["Box office", "Budget", "Financing", "Production", "Development", "Release", "Reception", "Theatrical run", "Home media", "Legacy"],
+      "section_pattern": "box office|budget|financ|gross|release|theatrical|profit|loss|cost",
+      "films": ["Paranormal Activity (film)", "The Blair Witch Project", "Napoleon Dynamite", "Get Out", "My Big Fat Greek Wedding", "Halloween (1978 film)", "Rocky", "Juno (film)", "Little Miss Sunshine", "Moonlight (2016 film)", "Cleopatra (1963 film)", "Heaven's Gate (film)", "Waterworld", "The Adventures of Pluto Nash"]
+    },
+    {
       "name": "post_credits",
       "writer_provider": "claude",
       "badge": "POST-CREDITS",
@@ -252,6 +264,15 @@
       "films": ["Taxi Driver", "Jaws (film)", "The Godfather", "Casablanca (film)", "Apocalypse Now", "Gone with the Wind (film)", "A Few Good Men", "The Shining (film)", "Dirty Harry", "The Terminator", "The Dark Knight", "Forrest Gump", "Jerry Maguire", "Field of Dreams"]
     },
     {
+      "name": "practical_stunts",
+      "badge": "REAL STUNTS",
+      "evergreen": true,
+      "trending": false,
+      "sections": ["Filming", "Principal photography", "Production", "Stunts", "Special effects", "Visual effects", "Action sequences", "Pre-production"],
+      "section_pattern": "stunt|filming|photography|practical|effects|action|production",
+      "films": ["Mission: Impossible – Fallout", "Mission: Impossible – Rogue Nation", "Top Gun: Maverick", "The Dark Knight", "Raiders of the Lost Ark", "Police Story (1985 film)", "Casino Royale (2006 film)", "Furious 7", "Fast Five", "John Wick (film)", "Dunkirk (2017 film)", "Ben-Hur (1959 film)", "Speed (1994 film)", "Die Hard"]
+    },
+    {
       "name": "alternate_cut",
       "badge": "CUT FROM THE FILM",
       "evergreen": true,
@@ -344,20 +365,21 @@
       "films": ["The Terminator", "Pretty Woman", "Back to the Future", "Titanic (1997 film)", "The Matrix", "Forrest Gump", "Iron Man (2008 film)", "Raiders of the Lost Ark", "The Godfather", "Jurassic Park (film)", "Home Alone", "Die Hard", "Indiana Jones and the Temple of Doom", "Batman (1989 film)"]
     },
     {
+      "name": "film_connections",
+      "badge": "HIDDEN LINKS",
+      "evergreen": true,
+      "trending": false,
+      "sections": ["Connections", "Cameos", "Legacy", "Sequel", "Release", "Production", "Casting", "Cultural impact", "Spin-offs", "Tie-in", "Shared universe", "Plot", "Easter eggs", "References"],
+      "section_pattern": "connect|cameo|legacy|universe|crossover|reference|sequel|link|tie-?in|easter|casting",
+      "films": ["Pulp Fiction", "Reservoir Dogs", "Kill Bill: Volume 1", "Spider-Man: No Way Home", "Avengers: Endgame", "Who Framed Roger Rabbit", "Cloverfield", "10 Cloverfield Lane", "Split (2016 film)", "Unbreakable (2000 film)", "Glass (2019 film)", "Clerks", "Ready Player One (film)", "Space Jam"]
+    },
+    {
       "name": "critic_consensus",
       "trending": true,
       "catalog_fallback": true,
       "badge": "CRITICS SAY",
-      "sections": ["Critical response", "Critical reception"],
-      "films": ["Dune: Part Two", "Sinners (2025 film)", "Oppenheimer (film)", "The Substance", "Anora", "Barbie (film)", "Poor Things (film)", "The Brutalist", "Star Wars: The Last Jedi", "Joker (2019 film)", "Babylon (2022 film)", "Don't Look Up", "Tenet (film)", "Megalopolis"]
-    },
-    {
-      "name": "audience_split",
-      "trending": true,
-      "catalog_fallback": true,
-      "badge": "CRITICS VS FANS",
       "sections": ["Critical response", "Critical reception", "Audience response", "Audience reception", "Box office"],
-      "films": ["Hereditary (film)", "Mother!", "Uncut Gems", "Megalopolis", "Star Wars: The Last Jedi", "The Witch (2015 film)", "It Comes at Night"]
+      "films": ["Dune: Part Two", "Sinners (2025 film)", "Oppenheimer (film)", "The Substance", "Anora", "Barbie (film)", "Poor Things (film)", "The Brutalist", "Star Wars: The Last Jedi", "Joker (2019 film)", "Babylon (2022 film)", "Don't Look Up", "Tenet (film)", "Megalopolis", "Hereditary (film)", "Mother!", "Uncut Gems", "The Witch (2015 film)", "It Comes at Night"]
     },
     {
       "name": "micro_essay",
@@ -386,6 +408,15 @@
       "films": ["Star Wars (film)", "The Shining (film)", "Harry Potter and the Philosopher's Stone (film)", "Raiders of the Lost Ark", "Braveheart", "Mad Max: Fury Road", "The Martian (film)", "Roman Holiday", "The Goonies", "Home Alone", "Ferris Bueller's Day Off", "Rocky", "Forrest Gump", "Lost in Translation (film)"]
     },
     {
+      "name": "franchise_order",
+      "badge": "WATCH ORDER",
+      "evergreen": true,
+      "trending": false,
+      "sections": ["Films", "Chronology", "Timeline", "Release", "Overview", "Film series", "Reception", "Plot", "Viewing order"],
+      "section_pattern": "film|chronolog|timeline|order|release|series|overview",
+      "films": ["Marvel Cinematic Universe", "Star Wars", "Harry Potter (film series)", "The Lord of the Rings (film series)", "Fast & Furious", "Mission: Impossible (film series)", "X-Men (film series)", "Jurassic Park (franchise)", "Alien (franchise)", "Terminator (franchise)", "Planet of the Apes", "Indiana Jones", "Mad Max", "Rocky (franchise)"]
+    },
+    {
       "name": "global_cinema",
       "badge": "WORLD CINEMA",
       "feeds": ["Koimoi", "Bollywood Hungama", "Soompi", "Pinkvilla", "Filmibeat", "Hindustan Times Entertainment", "Anime News Network", "Sundance"],
@@ -394,21 +425,24 @@
       "films": ["Godzilla Minus One", "RRR", "Parasite (2019 film)", "The Boy and the Heron", "Exhuma", "All We Imagine as Light", "12th Fail"]
     },
     {
-      "name": "aged_audit",
-      "trending": true,
-      "catalog_fallback": true,
-      "badge": "LOOKING BACK",
-      "sections": ["Development", "Writing", "Casting", "Production", "Box office", "Critical response", "Legacy", "Reassessment"],
-      "films": ["Blade Runner", "The Thing (1982 film)", "Back to the Future", "Iron Man (2008 film)", "Fight Club", "Jaws (film)"]
-    },
-    {
       "name": "cult_comeback",
+      "catalog_fallback": true,
       "badge": "CULT COMEBACK",
       "evergreen": true,
-      "trending": false,
+      "trending": true,
       "sections": ["Release", "Box office", "Reception", "Critical response", "Legacy", "Home media", "Restoration", "Re-release", "Cult following", "Reassessment", "Retrospective", "Aftermath"],
       "section_pattern": "cult|legacy|reassess|restor|re-?release|revival|retrospective|home media|festival|rediscover",
-      "films": ["The Big Lebowski", "Office Space", "Event Horizon (film)", "It's a Wonderful Life", "The Rocky Horror Picture Show", "Tank Girl (film)", "Willy Wonka & the Chocolate Factory", "Children of Men", "Snakes on a Plane", "Clue (film)", "Big Trouble in Little China", "Labyrinth (1986 film)", "Speed Racer (film)", "Pacific Rim (film)"]
+      "films": ["The Big Lebowski", "Office Space", "Event Horizon (film)", "It's a Wonderful Life", "The Rocky Horror Picture Show", "Tank Girl (film)", "Willy Wonka & the Chocolate Factory", "Children of Men", "Snakes on a Plane", "Clue (film)", "Big Trouble in Little China", "Labyrinth (1986 film)", "Speed Racer (film)", "Pacific Rim (film)", "Blade Runner", "The Thing (1982 film)", "Back to the Future", "Iron Man (2008 film)", "Fight Club", "Jaws (film)"]
+    },
+    {
+      "name": "trailer_poster_breakdown",
+      "badge": "TRAILER BREAKDOWN",
+      "evergreen": true,
+      "trending": true,
+      "catalog_fallback": true,
+      "sections": ["Marketing", "Promotion", "Release", "Trailer", "Trailers", "Teaser", "Advertising", "Promotional campaign", "Publicity", "Marketing and release"],
+      "section_pattern": "marketing|promot|trailer|teaser|poster|advertis|campaign|publicity",
+      "films": ["The Dark Knight", "Cloverfield", "Inception", "Avatar (2009 film)", "The Blair Witch Project", "Joker (2019 film)", "Dune (2021 film)", "Barbie (film)", "Oppenheimer (film)", "Deadpool (film)", "Star Wars: The Force Awakens", "Avengers: Endgame", "Titanic (1997 film)", "Jaws (film)"]
     },
     {
       "name": "easter_eggs",
@@ -419,19 +453,21 @@
       "films": ["Deadpool & Wolverine", "Ready Player One (film)", "Spider-Man: No Way Home"]
     },
     {
+      "name": "awards_trivia",
+      "badge": "AWARDS TRIVIA",
+      "evergreen": true,
+      "trending": false,
+      "sections": ["Accolades", "Awards", "Awards and nominations", "Reception", "Legacy", "Awards campaign", "Release", "Critical response", "Accolades and legacy", "Oscars"],
+      "section_pattern": "accolade|award|nominat|oscar|academy|campaign|legacy|ceremony",
+      "films": ["Parasite (2019 film)", "Everything Everywhere All at Once", "Titanic (1997 film)", "The Lord of the Rings: The Return of the King", "Crash (2004 film)", "Brokeback Mountain", "La La Land (film)", "Moonlight (2016 film)", "Shakespeare in Love", "Citizen Kane", "Saving Private Ryan", "Gladiator (2000 film)", "Oppenheimer (film)", "Ben-Hur (1959 film)"]
+    },
+    {
       "name": "ending_explained",
       "trending": true,
       "catalog_fallback": true,
       "badge": "ENDING SPOILERS",
       "sections": ["Plot", "Themes", "Ending", "Interpretations", "Analysis"],
       "films": ["Inception", "Shutter Island (film)", "The Prestige (film)", "Get Out", "Arrival (film)", "Sinners (2025 film)", "Tenet (film)"]
-    },
-    {
-      "name": "box_office_news",
-      "badge": "BOX OFFICE",
-      "feeds": ["Variety", "Deadline", "The Hollywood Reporter", "Collider", "Koimoi", "The Wrap", "Pinkvilla", "Filmibeat"],
-      "keywords": "box office|opening weekend|grosses|crosses \\$|milestone|delayed|pushed back|moves to 20|joins .{0,40}cast|cast as",
-      "films": []
     },
     {
       "name": "cinema_experiments",
@@ -442,6 +478,18 @@
       "feed_rows": 3,
       "sections": ["Filming", "Principal photography", "Production", "Casting", "Preparation", "Special effects", "Visual effects", "Effects", "Cinematography", "Stunts", "Design"],
       "films": ["Alien (film)", "Apollo 13 (film)", "Inception", "The Matrix", "Interstellar (film)", "2001: A Space Odyssey", "Gravity (2013 film)", "Tenet (film)", "Cast Away"]
+    },
+    {
+      "name": "cast_reunions",
+      "badge": "CAST REUNION",
+      "evergreen": true,
+      "trending": false,
+      "feeds": ["Variety", "Deadline", "The Hollywood Reporter", "Collider", "Screen Rant", "Screen Rant Movies", "/Film", "IGN Movies", "The Direct", "Den of Geek", "CBR", "FirstShowing", "IndieWire", "The Wrap", "The Playlist", "CinemaBlend", "Disney Company", "PR Newswire Film"],
+      "keywords": "reunit|re-?team|together again|back together|reprise|returns? to|joins .{0,40}cast|second collaboration|first time since",
+      "feed_rows": 4,
+      "sections": ["Casting", "Cast", "Production", "Development", "Pre-production", "Legacy", "Sequel", "Release", "Reception", "Filming"],
+      "section_pattern": "cast|reunit|collaborat|development|casting|sequel|legacy",
+      "films": ["Heat (1995 film)", "Once Upon a Time in Hollywood", "Ocean's Eleven (2001 film)", "Dumb and Dumber To", "Top Gun: Maverick", "Blade Runner 2049", "Beetlejuice Beetlejuice", "Tron: Legacy", "Creed (film)", "Knives Out", "Little Women (2019 film)", "The Irishman", "Killers of the Flower Moon (film)", "Goodfellas"]
     },
     {"name": "comic_vs_screen", "badge": "COMIC VS FILM", "evergreen": true, "trending": false, "feeds": ["CBR", "Screen Rant", "Screen Rant Movies", "The Direct", "IGN Movies", "Den of Geek", "CinemaBlend", "The Playlist"], "keywords": "\\bcomics?\\b|comic[- ]accurate", "feed_rows": 5, "section_pattern": "plot|comic|writing|development|adaptation|reception|critical", "films": ["Captain America: Civil War", "Logan (film)", "Avengers: Infinity War", "Thor: Ragnarok", "Batman v Superman: Dawn of Justice", "The Dark Knight Rises", "The Batman (film)", "X-Men: Days of Future Past", "X-Men: The Last Stand", "Watchmen (2009 film)"], "pairs": {"Captain America: Civil War": "Civil War (comics)", "Logan (film)": "Old Man Logan", "Avengers: Infinity War": "The Infinity Gauntlet", "Thor: Ragnarok": "Planet Hulk", "Batman v Superman: Dawn of Justice": "The Death of Superman", "The Dark Knight Rises": "Batman: Knightfall", "The Batman (film)": "Batman: The Long Halloween", "X-Men: Days of Future Past": "Days of Future Past", "X-Men: The Last Stand": "The Dark Phoenix Saga", "Watchmen (2009 film)": "Watchmen"}, "fandom": {"Captain America: Civil War": ["marvel", "Civil War (Event)"], "Logan (film)": ["marvel", "Old Man Logan (Storyline)"], "Avengers: Infinity War": ["marvel", "Infinity Gauntlet (Event)"], "Thor: Ragnarok": ["marvel", "Planet Hulk (Storyline)"], "Batman v Superman: Dawn of Justice": ["dc", "Death of Superman (Storyline)"], "The Dark Knight Rises": ["dc", "Batman: Knightfall"], "The Batman (film)": ["dc", "Batman: The Long Halloween"], "X-Men: Days of Future Past": ["marvel", "Days of Future Past (Storyline)"], "X-Men: The Last Stand": ["marvel", "Dark Phoenix Saga (Storyline)"], "Watchmen (2009 film)": ["dc", "Watchmen"]}}
   ],
@@ -506,6 +554,27 @@
     {"id": "mv5_loc_03", "bucket": "filming_locations", "pattern": "They built [film] in the middle of nowhere"},
     {"id": "mv5_quote_01", "bucket": "quote_origins", "pattern": "That famous [film] line was never in the script"},
     {"id": "mv5_quote_02", "bucket": "quote_origins", "pattern": "Nobody wrote that line in [film]"},
-    {"id": "mv5_quote_03", "bucket": "quote_origins", "pattern": "The real story behind [film]'s most quoted line"}
+    {"id": "mv5_quote_03", "bucket": "quote_origins", "pattern": "The real story behind [film]'s most quoted line"},
+    {"id": "mv6_budget_01", "bucket": "budget_vs_gross", "pattern": "[Film] cost almost nothing and made millions"},
+    {"id": "mv6_budget_02", "bucket": "budget_vs_gross", "pattern": "[Film] lost a fortune. Here is why"},
+    {"id": "mv6_budget_03", "bucket": "budget_vs_gross", "pattern": "Nobody expected [film] to make this much"},
+    {"id": "mv6_stunt_01", "bucket": "practical_stunts", "pattern": "That [film] stunt was completely real"},
+    {"id": "mv6_stunt_02", "bucket": "practical_stunts", "pattern": "What [film]'s stunt team risked for one shot"},
+    {"id": "mv6_stunt_03", "bucket": "practical_stunts", "pattern": "[Film] did this without any CGI"},
+    {"id": "mv6_order_01", "bucket": "franchise_order", "pattern": "Watch [film] in this order, not that one"},
+    {"id": "mv6_order_02", "bucket": "franchise_order", "pattern": "You are watching [film] in the wrong order"},
+    {"id": "mv6_order_03", "bucket": "franchise_order", "pattern": "Where [film] really fits in the timeline"},
+    {"id": "mv6_link_01", "bucket": "film_connections", "pattern": "[Film] has a secret link to another movie"},
+    {"id": "mv6_link_02", "bucket": "film_connections", "pattern": "Did you spot this [film] cameo?"},
+    {"id": "mv6_link_03", "bucket": "film_connections", "pattern": "[Film] and this other movie share a secret"},
+    {"id": "mv6_trailer_01", "bucket": "trailer_poster_breakdown", "pattern": "The [film] trailer hid this detail"},
+    {"id": "mv6_trailer_02", "bucket": "trailer_poster_breakdown", "pattern": "Look closer at the [film] poster"},
+    {"id": "mv6_trailer_03", "bucket": "trailer_poster_breakdown", "pattern": "What the [film] teaser never showed you"},
+    {"id": "mv6_award_01", "bucket": "awards_trivia", "pattern": "[Film] should have won. Here is what happened"},
+    {"id": "mv6_award_02", "bucket": "awards_trivia", "pattern": "The [film] Oscar upset nobody saw coming"},
+    {"id": "mv6_award_03", "bucket": "awards_trivia", "pattern": "How [film] won without anyone noticing"},
+    {"id": "mv6_reunion_01", "bucket": "cast_reunions", "pattern": "[Actor] and [actor] are back together for [film]"},
+    {"id": "mv6_reunion_02", "bucket": "cast_reunions", "pattern": "This [film] reunion took years to happen"},
+    {"id": "mv6_reunion_03", "bucket": "cast_reunions", "pattern": "Same team, new film: [film]"}
   ]
 }
