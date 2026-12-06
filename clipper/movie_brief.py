@@ -28,7 +28,7 @@ log = logging.getLogger("clipper")
 TARGET_WORDS = "115-128"
 CACHE_HOURS = 12
 MIN_FACTS = 2
-SOURCE_CHARS = 3500
+SOURCE_CHARS = 7000
 WEB_FAILURE_LIMIT = 3
 
 _web_failures = 0
@@ -75,6 +75,18 @@ def _angle_pattern(bucket: str):
     from .movie import GATES
     gate = GATES.get(bucket)
     return gate[0][0] if gate else None
+
+
+def excerpt(text: str, limit: int) -> str:
+    """The first `limit` characters, but a source made of [Section] blocks gives every block its share: a cut at the top
+    would show only the first section (the stunts or the box office sit further down) and the planner would find nothing."""
+    if len(text) <= limit:
+        return text
+    parts = [p for p in re.split(r"(?m)^(?=\[[^\]\n]+\]$)", text) if p.strip()]
+    if len(parts) < 2:
+        return text[:limit]
+    share = max(limit // len(parts), 400)
+    return "\n".join(p.strip()[:share] for p in parts)[:limit]
 
 
 def deterministic(bucket: str, film: str, source_text: str) -> dict:
@@ -188,7 +200,7 @@ def plan(cfg: Config, wl: dict, bucket: dict, sources: list, radar: dict, task: 
     source_text = " ".join(str(s.text) for s in sources if not str(s.title).startswith("VERIFIED"))
     heads = headlines(radar, film)
     web = web_context(cfg, film, name)
-    prompt = PROMPT.format(bucket=name, task=task[:600], rows="\n\n".join(f"--- {s.outlet} | {s.title}\n{str(s.text)[:SOURCE_CHARS // max(len(sources), 1)]}"
+    prompt = PROMPT.format(bucket=name, task=task[:600], rows="\n\n".join(f"--- {s.outlet} | {s.title}\n{excerpt(str(s.text), SOURCE_CHARS // max(len(sources), 1))}"
                                                                           for s in sources[:3]),
                            heads="\n".join(f"- {h}" for h in heads) or "(none)", web=web or "(not searched)")
     data = None

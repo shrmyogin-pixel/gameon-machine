@@ -9,7 +9,8 @@
     "_sparse": "sparse_fallback: when a feed bucket has fewer than sparse_rows fresh rows, its own film list (catalog) is added behind them, still passing every duplicate / year / footage / source check. catalog_fallback = always.",
     "sparse_fallback": true, "sparse_rows": 2,
     "catalog_fallback": false, "film_repeat_days": 0, "web_image_search": false, "dailymotion_any_account": true, "dailymotion_accounts": ["FilmAffinity", "Movieplayer.it", "Trailers y Estrenos", "JustWatch", "National World - Film & TV Clips & Trailers", "Moviepilot", "FILMSTARTS", "PremiereFR", "MyMovies_International", "Hipertextual", "xataka", "Filmow", "NME", "Evening Standard"], "scene_repeat_days": 14, "competitors": ["ScreenRant", "NewRockstars", "screencrush", "HeavySpoilers", "Looper", "Cinemablend", "CinemaWins"],
-    "angles": {"Dunkirk": {"note": "why the whole film feels like a ticking clock, through its sound (the ticking watch, the rising-tone illusion) and its pacing; not a summary. The hook itself must say it feels like a ticking clock or countdown.", "hook_words": "tick|clock|countdown"}},
+    "angles": {"Dunkirk": {"note": "why the whole film feels like a ticking clock, through its sound (the ticking watch, the rising-tone illusion) and its pacing; not a summary. The hook itself must say it feels like a ticking clock or countdown.", "hook_words": "tick|clock|countdown",
+      "buckets": ["score_sound", "director_signature", "talk_of_town", "hype_watch"]}},
     "not_footage": {"Joker": ["Folie"], "Dune": ["Part Two", "Part Three", "Prophecy"], "Godzilla Minus One": ["Minus Zero"], "Blade Runner": ["2049", "2099"]},
     "official_channels": [
       "Warner Bros.", "Universal Pictures", "Sony Pictures Entertainment", "Marvel Entertainment", "Walt Disney Studios", "Walt Disney Animation Studios", "Disney", "DreamWorks Animation", "Illumination",

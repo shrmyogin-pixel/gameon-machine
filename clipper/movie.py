@@ -891,15 +891,19 @@ Reply with STRICT JSON only. Either {{"skip": "why"}} or
 {{"films": ["..."], "actors": [], "source_ids": [1], "technique": "", "experiment": "", "critics": [], "hooks": ["","","","",""], "hook_pattern": "{pattern_id}", "script_body": "...", "headline": "max 70 chars", "title": "25-60 chars", "description": "one line, max 90 chars", "tags": ["8-15 tags"], "hashtags": ["#..."], "score": 6, "score_reason": "...", "mature": false, "mature_reason": "", "sensitive": false, "sensitive_reason": ""}}"""
 
 
-def angle_for(wl: dict, sources: list) -> dict:
-    """settings.angles for this film: {"note": ..., "hook_words": regex}, or {}."""
+def angle_for(wl: dict, sources: list, bucket: str = "") -> dict:
+    """settings.angles for this film: {"note": ..., "hook_words": regex}, or {}. An angle with a "buckets" list belongs to
+    those buckets only (a sound angle must not bend a stunts or box-office Short about the same film)."""
     wanted = {movie_trends.norm(k): v for k, v in wl["settings"].get("angles", {}).items()}
-    return next((wanted[movie_trends.norm(s.film)] for s in sources if movie_trends.norm(s.film) in wanted), {})
+    found = next((wanted[movie_trends.norm(s.film)] for s in sources if movie_trends.norm(s.film) in wanted), {})
+    if bucket and found.get("buckets") and bucket not in found["buckets"]:
+        return {}
+    return found
 
 
-def angle_note(wl: dict, sources: list) -> str:
+def angle_note(wl: dict, sources: list, bucket: str = "") -> str:
     """A hand-written angle for this film from settings.angles, if any."""
-    note = angle_for(wl, sources).get("note", "")
+    note = angle_for(wl, sources, bucket).get("note", "")
     return f"\nANGLE (keep the hook and the whole script on this, using only facts in the source): {note}" if note else ""
 
 
@@ -909,7 +913,7 @@ def build_prompt(cfg: Config, wl: dict, bucket: str, sources: list, pattern: dic
     voice = (PROJECT_ROOT / "voice.md").read_text(encoding="utf-8")
     rows = "\n\n".join(f"--- id {x.id} | {x.outlet} | {x.title}\n{x.text}" for x in sources)
     return PROMPT.format(voice=voice, bucket=bucket, task=TASKS[bucket].format(min_critics=wl["settings"]["min_critics"]),
-                         angle=angle_note(wl, sources), competitors=notes, brief=brief,
+                         angle=angle_note(wl, sources, bucket), competitors=notes, brief=brief,
                          signals="\n".join(f"id {x.id}: {x.signals.get('why', 'none')}" for x in sources[:8]),
                          rows=rows, bmin=TARGET_MIN_WORDS - HOOK_MIN_WORDS, bmax=TARGET_MAX_WORDS - HOOK_MAX_WORDS,
                          total_min=TARGET_MIN_WORDS, total_max=TARGET_MAX_WORDS,
@@ -1066,7 +1070,7 @@ def validate(cfg: Config, wl: dict, bucket: dict, sources: list, reply: str, pat
         raise MovieError("the first hook is invalid: " + "; ".join(chosen.reasons))
     if chosen.words > HOOK_MAX_WORDS:
         raise MovieError(f"the first hook has {chosen.words} words; at most {HOOK_MAX_WORDS} so it lands in 2 seconds")
-    must = angle_for(wl, sources).get("hook_words")
+    must = angle_for(wl, sources, str(bucket.get("name") or "")).get("hook_words")
     if must and not re.search(must, chosen.hook, re.I):
         raise MovieError(f"the first hook must follow the angle and use one of these words: {must.replace('|', ', ')}")
     score = d.get("score")

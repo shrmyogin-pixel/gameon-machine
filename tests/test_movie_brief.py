@@ -33,6 +33,25 @@ GOOD = {"ok": True, "movie_title": "Quiet River",
         "context": "back in cinemas this week"}
 
 
+class SeenByThePlanner(unittest.TestCase):
+    def test_every_section_gets_a_share_of_a_long_source(self):
+        text = "Lead sentence.\n[Filming]\n" + "Shot in a tower. " * 300 + "\n[Stunts]\n" + "Real fall from the roof. " * 300
+        seen = movie_brief.excerpt(text, 3000)
+        self.assertLessEqual(len(seen), 3000)
+        self.assertIn("[Stunts]", seen)                          # a plain cut at 3000 characters would stop inside [Filming]
+        self.assertIn("Real fall", seen)
+        self.assertEqual(movie_brief.excerpt("short", 3000), "short")
+        self.assertEqual(len(movie_brief.excerpt("x" * 9000, 3000)), 3000)     # no sections: the old plain cut
+
+    def test_a_film_angle_stays_in_its_own_buckets(self):
+        wl = movie.load_watchlist()
+        src = [SimpleNamespace(film="Dunkirk")]
+        self.assertIn("tick", movie.angle_for(wl, src, "score_sound")["hook_words"])
+        self.assertEqual(movie.angle_for(wl, src, "practical_stunts"), {})        # the clock/countdown hook is for the sound Short
+        self.assertEqual(movie.angle_note(wl, src, "budget_vs_gross"), "")
+        self.assertIn("tick", movie.angle_for(wl, src)["hook_words"])             # no bucket named: unchanged
+
+
 class Plan(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
