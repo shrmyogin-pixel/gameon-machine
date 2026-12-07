@@ -938,6 +938,32 @@ class SourceChecks(unittest.TestCase):
                               ("Fast & Furious", "Fast & Furious"), ("Dune (TV series)", "Dune (TV series)")):
             self.assertEqual(movie.film_name(article), name)
 
+    def test_scripts_a_stopped_run_wrote_are_voiced_by_the_next_run(self):
+        cfg = load_config()
+        draft = draft_for("micro_essay")
+        voiced = []
+        with tempfile.TemporaryDirectory() as tmp:
+            queue = Path(tmp) / "queue"
+            old = queue / "20260101-000000-1-micro_essay"
+            old.mkdir(parents=True)
+            movie.write_json(old / "draft.json", {"draft": movie.to_json(draft)})        # written, never voiced
+            done = queue / "20260101-000000-2-showdown"
+            done.mkdir()
+            movie.write_json(done / "draft.json", {"draft": movie.to_json(draft)})
+            movie.write_json(done / "item.json", {})                                       # this one was voiced
+            with mock.patch.dict("os.environ", {"MOVIE_POD_AFTER_SCRIPTS": "1"}), \
+                    mock.patch.object(movie, "work_dir", return_value=Path(tmp)), \
+                    mock.patch.object(movie, "write_draft", side_effect=movie.MovieError("nothing new")), \
+                    mock.patch.object(movie, "start_pod"), \
+                    mock.patch.object(movie, "voiced_item", side_effect=lambda c, d, folder, *a, **k: voiced.append(folder.name)), \
+                    mock.patch.object(movie, "seed_hook_bank", return_value={"hooks": []}), \
+                    mock.patch.object(movie.hookbank, "choose", return_value={"id": "p", "pattern": "p"}), \
+                    mock.patch.object(movie, "current_radar", return_value={"films": []}), \
+                    mock.patch.object(movie, "save_rotation"), mock.patch.object(movie.movie_learn, "write_playbook"):
+                movie.run_tts(cfg, 2, only=["micro_essay"])
+            self.assertEqual(voiced, ["20260101-000000-1-micro_essay"])
+            self.assertTrue(old.is_dir())                                                  # and kept for the render
+
     def test_a_film_may_be_named_by_its_subtitle_or_its_main_title(self):
         self.assertEqual(movie.title_variants("Spider-Man: Brand New Day"), ["Spider-Man: Brand New Day", "Spider-Man", "Brand New Day"])
         self.assertEqual(movie.title_variants("Dune: Part Three"), ["Dune: Part Three", "Dune"])      # "Part Three" alone never counts

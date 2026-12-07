@@ -1609,6 +1609,23 @@ def voiced_item(cfg: Config, draft: Draft, folder: Path, voice_ref: Path, max_se
     log.info("movie: %s voiced (%.1fs, %s): %s", draft.bucket, dur, voice, draft.title)
 
 
+PENDING_HOURS = 24
+
+
+def pending_scripts(cfg: Config) -> list[tuple[Path, Draft]]:
+    """Scripts written by an earlier run that was stopped before their voices were made: (queue folder, draft)."""
+    out = []
+    cutoff = datetime.now().timestamp() - PENDING_HOURS * 3600
+    for folder in sorted((work_dir(cfg) / "queue").glob("*")):
+        file = folder / "draft.json"
+        try:
+            if file.is_file() and not (folder / "item.json").is_file() and file.stat().st_mtime >= cutoff:
+                out.append((folder, from_json(_read_json(file, {})["draft"])))
+        except Exception:
+            log.warning("movie: could not read the saved script in %s (ignored)", folder.name)
+    return out
+
+
 def start_pod(cfg: Config) -> None:
     """The RunPod worker for the voices and the render. Any problem leaves voices to edge-tts and the render to this PC."""
     try:
@@ -1689,6 +1706,20 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
     dead: set[str] = set()                                   # buckets with nothing left today: never asked again
     later: list[tuple[Path, Draft, str]] = []                # movie.bat: voices wait until every script is written (pod starts then)
     voices_later = not dry_run and os.environ.get("MOVIE_POD_AFTER_SCRIPTS") == "1"
+    recovered: set[str] = set()
+    if voices_later:                                         # scripts a stopped run wrote but never voiced are not lost
+        saved_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        for old_folder, old in pending_scripts(cfg):
+            if old.bucket in dead or len(later) >= target:
+                continue
+            later.append((old_folder, old, old.bucket))
+            dead.add(old.bucket)                             # that bucket is done for this run
+            made += 1
+            recovered.add(old_folder.name)
+            openers.append(opener_of(old.hook))
+            past += [{"film": x, "angle": old.bucket, "url": src.link, "hook": old.hook, "created": saved_at}
+                     for x in old.films for src in old.sources[:1]]
+            log.info("movie: %s: using the script a stopped run wrote (%s)", old.bucket, old.title[:60])
     taken: Counter = Counter()                               # hook patterns handed out in this run
     while made < target and len(dead) < len(order) and n < target + len(order):
         bucket = order[turn % len(order)]
@@ -1714,6 +1745,8 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
             if not dry_run:
                 folder = work_dir(cfg) / "queue" / f"{run_id}-{n}-{name}"
                 if voices_later:
+                    folder.mkdir(parents=True, exist_ok=True)
+                    write_json(folder / "draft.json", {"draft": to_json(draft)})        # kept if the run is stopped
                     later.append((folder, draft, name))
                 else:
                     voiced_item(cfg, draft, folder, voice_ref, max_seconds)
@@ -1744,7 +1777,7 @@ def run_tts(cfg: Config, count: int, voice_ref: Path | None = None, only: list[s
             log.exception("movie: could not save the rotation pointer (ignored)")
     if not dry_run:
         for old in (work_dir(cfg) / "queue").glob("*"):            # an earlier run's leftovers are not rendered later
-            if old.is_dir() and not old.name.startswith(run_id):
+            if old.is_dir() and not old.name.startswith(run_id) and old.name not in recovered:
                 shutil.rmtree(old, ignore_errors=True)
         write_json(work_dir(cfg) / "queue.json", {k: v for k, v in queue.items() if k != "drafts"})
     return queue
