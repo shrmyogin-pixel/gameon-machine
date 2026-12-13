@@ -409,7 +409,7 @@ class Metadata(unittest.TestCase):
                          "TMDB, https://www.themoviedb.org/movie/1-x")
 
     def test_the_description_has_the_channel_line_footage_attribution_tmdb_notice_and_music(self):
-        lines = self.pack(self.job(description="One line."))["description_lines"]
+        lines = self.pack(self.job(description="One line."))["description_body"].splitlines()
         self.assertEqual(lines[0], "One line.")
         self.assertTrue(lines[1].startswith("Follow and subscribe to CinemaSpark (@CinemaSparkTV)"))
         self.assertIn("official trailers by Some Channel via YouTube", lines[2])
@@ -421,7 +421,7 @@ class Metadata(unittest.TestCase):
         job, plan = self.job(), {"cuts": [{"file": "01_trailer.mp4"}]}
         with tempfile.TemporaryDirectory() as tmp:
             pack = media_job.build_upload_pack(self.cfg, job, plan, None, self.assets(tmp))
-        self.assertFalse(any("TMDB" in line for line in pack["description_lines"]))
+        self.assertFalse(any("TMDB" in line for line in pack["description_body"].splitlines()))
         self.assertIsNone(pack["music"])
 
     def test_title_and_description_follow_the_review_limits(self):

@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Media Jobs Review</title>
+<style>
+  :root {
+    --bg: #14161a; --panel: #1e2126; --line: #31363e; --text: #e8eaed; --dim: #9aa0a8;
+    --accent: #6c8cff; --ok: #35c46a; --bad: #ef5350; --warn: #ffb300;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line);
+           padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; }
+  h1 { font-size: 18px; margin: 0 8px 0 0; align-self: center; }
+  label { display: flex; flex-direction: column; font-size: 11px; color: var(--dim); gap: 2px; }
+  select, input, textarea, button { font: inherit; color: var(--text); background: #0f1114;
+           border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  select { min-width: 160px; }
+  #summary { margin-left: auto; color: var(--dim); align-self: center; }
+  main { padding: 16px; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(520px, 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px;
+          display: flex; flex-direction: column; gap: 8px; }
+  .card.approved { border-color: #2a6b43; }
+  .players { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .player { display: flex; flex-direction: column; gap: 4px; }
+  .media { position: relative; aspect-ratio: 9 / 16; width: 100%; background: #000; border-radius: 8px; overflow: hidden;
+           display: flex; align-items: center; justify-content: center; }
+  .media video { width: 100%; height: 100%; object-fit: contain; }
+  .nomedia { color: var(--dim); padding: 12px; text-align: center; font-size: 12px; }
+  .cap { font-size: 11px; color: var(--dim); }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .slug { font-weight: 600; }
+  .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #2a2f37; }
+  .badge.status-rendered { background: #26334f; color: #9db6ff; }
+  .badge.status-approved { background: #1b3d2a; color: var(--ok); }
+  .badge.status-rejected { background: #4a2223; color: #ff8a80; }
+  .badge.status-posted { background: #3a2f55; color: #c8a8ff; }
+  .badge.status-unrendered { background: #2f3238; color: var(--dim); }
+  .badge.bucket { background: #2a2f55; color: #b4bcff; }
+  .note { color: var(--dim); font-size: 12px; }
+  .gone { color: var(--dim); font-size: 12px; font-style: italic; }
+  .card input[type=text], .card textarea { width: 100%; }
+  .card textarea { min-height: 150px; resize: vertical; }
+  .credit { font-size: 12px; color: var(--dim); border-left: 3px solid var(--line); padding-left: 8px; word-break: break-word; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+  button { cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.approve { background: #1b3d2a; border-color: #2a6b43; }
+  button.reject { background: #4a2223; border-color: #7a3537; }
+  button.uploaded { background: #3a2f55; border-color: #5b4a8a; }
+  button.save.dirty { border-color: var(--warn); color: var(--warn); }
+  .social { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: end; }
+  .social label { margin: 0; }
+  .social input[readonly] { cursor: text; }
+  button.copy { white-space: nowrap; }
+  button.copy.done { border-color: #2a6b43; color: #7fd69c; }
+  .localpath { font: 12px/1.3 Consolas, monospace; color: var(--dim); word-break: break-all; user-select: all; }
+  #empty { grid-column: 1 / -1; text-align: center; color: var(--dim); padding: 60px 0; }
+  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #2a2f37;
+           border: 1px solid var(--line); padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s;
+           pointer-events: none; }
+  #toast.show { opacity: 1; }
+  #toast.err { border-color: var(--bad); color: #ffb4ab; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Media Jobs Review</h1>
+  <label>Status
+    <select id="f-status">
+      <option value="active">inbox: to review + approved</option>
+      <option value="rendered">rendered (to review)</option>
+      <option value="approved">approved</option>
+      <option value="rejected">rejected</option>
+      <option value="posted">uploaded</option>
+      <option value="unrendered">not rendered</option>
+      <option value="all">all</option>
+    </select>
+  </label>
+  <span id="summary"></span>
+</header>
+<main id="grid"></main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let counts = {};
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== false && v !== null && v !== undefined) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false)
+    el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext !== false) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall back below */ }
+  }
+  const box = h("textarea", { style: "position:fixed;opacity:0;left:-1000px" });
+  box.value = text;
+  document.body.append(box);
+  box.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+  box.remove();
+  return ok;
+}
+
+// one row of hashtags for a platform: the tags in a read-only box and a button that copies them in one click
+function hashtagRow(label, tagList) {
+  if (!tagList || !tagList.length) return null;
+  const text = tagList.join(" ");
+  const box = h("input", { type: "text", value: text, readonly: true, "aria-label": label + " hashtags" });
+  const btn = h("button", { class: "copy", type: "button", title: "Copy these hashtags", onclick: async () => {
+    const ok = await copyText(text);
+    toast(ok ? label + " hashtags copied" : "Could not copy: select the text and press Ctrl+C", !ok);
+    if (ok) { btn.classList.add("done"); btn.textContent = "Copied"; setTimeout(() => { btn.classList.remove("done"); btn.textContent = "Copy"; }, 1500); }
+  } }, "Copy");
+  return h("div", { class: "social" }, h("label", {}, label + " hashtags (" + tagList.length + ")", box), btn);
+}
+
+let toastTimer;
+function toast(msg, err) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "show" + (err ? " err" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.className = ""), err ? 4500 : 1800);
+}
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* not json */ }
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+function updateSummary() {
+  const label = { rendered: "to review", posted: "uploaded", unrendered: "not rendered" };
+  $("summary").textContent = ["rendered", "approved", "rejected", "posted", "unrendered"]
+    .map((s) => `${label[s] || s} ${counts[s] || 0}`).join("  ·  ");
+}
+
+function card(job) {
+  const state = { dirty: false, busy: false };
+  const s = job.status;
+  const title = h("input", { type: "text", maxlength: 100, value: job.title || "", "aria-label": "Title" });
+  const desc = h("textarea", { "aria-label": "Description" });
+  desc.value = job.description_body || "";
+  const tags = h("input", { type: "text", value: (job.tags || []).join(", "), "aria-label": "Tags (comma separated)" });
+  const saveBtn = h("button", { class: "save", onclick: () => save() }, "Save edits");
+  saveBtn.disabled = true;
+  const mark = () => { state.dirty = true; saveBtn.disabled = false; saveBtn.classList.add("dirty"); saveBtn.textContent = "Save edits"; };
+  [title, desc, tags].forEach((el) => el.addEventListener("input", mark));
+  const body = () => ({ title: title.value, description: desc.value,
+    tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean) });
+
+  const openBtn = h("button", { class: "openfolder", title: "Show this job's video in Windows File Explorer", onclick: async () => {
+    try { await api("/api/jobs/" + job.slug + "/open", {}); } catch (e) { toast(e.message, true); } } }, "📂 Open Folder");
+  const root = h("article", { class: "card" + (s === "approved" ? " approved" : ""), "data-slug": job.slug });
+  const buttons = [];
+  const act = (label, cls, action, confirmMsg) => {
+    const b = h("button", { class: cls, onclick: () => doAction(action, confirmMsg) }, label);
+    buttons.push(b);
+    return b;
+  };
+
+  function replaceWith(newJob, newCounts) {
+    counts = newCounts; updateSummary();
+    const cur = $("f-status").value;
+    const inView = cur === "all" || newJob.status === cur || (cur === "active" && ["rendered", "approved"].includes(newJob.status));
+    if (!inView) { root.remove(); checkEmpty(); return; }
+    root.replaceWith(card(newJob));
+  }
+  async function save() {
+    if (state.busy) return false;
+    state.busy = true; saveBtn.disabled = true;
+    try {
+      const r = await api(`/api/jobs/${job.slug}/edit`, body());
+      state.dirty = false;
+      counts = r.counts; updateSummary();
+      Object.assign(job, r.job);
+      desc.value = r.job.description_body; title.value = r.job.title; tags.value = r.job.tags.join(", ");
+      saveBtn.classList.remove("dirty"); saveBtn.textContent = "Saved";
+      toast("Saved (profanity masked, credit line kept)");
+      return true;
+    } catch (e) { toast(e.message, true); saveBtn.disabled = false; return false;
+    } finally { state.busy = false; }
+  }
+  async function doAction(action, confirmMsg) {
+    if (confirmMsg && !confirm(confirmMsg)) return;
+    if (state.dirty && !(await save())) return;
+    buttons.forEach((b) => (b.disabled = true));
+    try {
+      const r = await api(`/api/jobs/${job.slug}/status`, { action });
+      const msg = { approve: "Approved", reject: "Rejected", uploaded: "Marked as uploaded", undo: "Moved back to review" }[action];
+      const gone = (action === "reject" || action === "uploaded") &&
+        (r.deleted ? " - files deleted" : " - could not delete " + (r.left || []).join(", ") + " yet (close any player, then press Reject again)");
+      toast(msg + (gone || ""), gone && !r.deleted);
+      // free the files before the card is dropped: a playing <video> keeps its file open on Windows
+      root.querySelectorAll("video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); });
+      replaceWith(r.job, r.counts);
+    } catch (e) { toast(e.message, true); buttons.forEach((b) => (b.disabled = false)); }
+  }
+
+  const players = h("div", { class: "players" }, (job.video_labels || []).map((name) => {
+    const url = job.videos[name];
+    const media = url ? h("video", { controls: true, preload: "metadata", src: url, playsinline: true })
+                      : h("div", { class: "nomedia" }, job.files_deleted ? "deleted" : "no file");
+    const label = name === "reels_clean.mp4" ? "Reels / TikTok (no Subscribe)" : "YouTube Shorts (Subscribe + bell)";
+    return h("div", { class: "player" }, h("div", { class: "media" }, media), h("div", { class: "cap" }, name + " · " + label));
+  }));
+  const dur = job.seconds ? ` · ${Number(job.seconds).toFixed(1)}s` : "";
+  root.append(
+    h("div", { class: "row" }, h("span", { class: "slug" }, job.slug),
+      h("span", { class: "badge status-" + s }, job.status_label),
+      job.bucket ? h("span", { class: "badge bucket" }, job.bucket) : null,
+      h("span", { class: "note" }, [job.badge, dur, job.voice ? " · voice: " + job.voice : "", job.music ? " · music: " + job.music : ""].join(""))),
+    players);
+  if (job.files_deleted) root.append(h("div", { class: "gone" },
+    "Files deleted when this job was " + (s === "posted" ? "marked uploaded" : "rejected") +
+    ". job.json and script.txt are kept: render it again to bring it back."));
+  if (s === "unrendered") root.append(h("div", { class: "note" }, "Not rendered yet: run python -m clipper media-job --job-dir media_jobs/" + job.slug));
+  if (job.title || job.description_body || job.tags.length) {
+    root.append(h("label", {}, "Title", title), h("label", {}, "Description", desc),
+      h("div", { class: "credit", title: "Locked: every export must keep its credit line" }, job.credit),
+      h("label", {}, "Tags (comma separated)", tags),
+      hashtagRow("YouTube", job.hashtags_youtube), hashtagRow("Instagram", job.hashtags_instagram),
+      hashtagRow("TikTok", job.hashtags_tiktok));
+  }
+  if (job.local_path) root.append(h("div", { class: "localpath", title: "Where this job's file is on your PC" }, job.local_path));
+  const canReview = job.can_review;
+  root.append(h("div", { class: "buttons" }, job.title ? saveBtn : null, job.local_path ? openBtn : null,
+    canReview && !job.files_deleted && (s === "rendered" || s === "rejected") ? act("✔ Approve", "approve", "approve") : null,
+    canReview && (s === "rendered" || s === "approved") ? act("✖ Reject", "reject", "reject",
+      "Reject this job? Its videos, downloaded footage and metadata files are deleted immediately (job.json and script.txt are kept).") : null,
+    canReview && (s === "rendered" || s === "approved") ? act("📤 Mark Uploaded", "uploaded", "uploaded",
+      "Mark as uploaded? Only do this after you uploaded it yourself. The job's videos, downloaded footage and metadata files are deleted immediately (job.json and script.txt are kept).") : null,
+    canReview && !job.files_deleted && s !== "rendered" ? act("↩ Undo", "", "undo") : null));
+  return root;
+}
+
+function checkEmpty() {
+  const grid = $("grid");
+  const has = grid.querySelector(".card");
+  const old = $("empty");
+  if (!has && !old) grid.append(h("div", { id: "empty" }, "No jobs match this filter."));
+  if (has && old) old.remove();
+}
+
+async function load() {
+  history.replaceState(null, "", "#status=" + $("f-status").value);
+  try {
+    const data = await api("/api/jobs?status=" + encodeURIComponent($("f-status").value));
+    counts = data.counts; updateSummary();
+    $("grid").replaceChildren(...data.jobs.map(card));
+    checkEmpty();
+  } catch (e) { toast(e.message, true); }
+}
+
+const want = new URLSearchParams(location.hash.slice(1)).get("status");
+if (want && [...$("f-status").options].some((o) => o.value === want)) $("f-status").value = want;
+$("f-status").addEventListener("change", load);
+window.addEventListener("beforeunload", (e) => {
+  if (document.querySelector(".save.dirty")) { e.preventDefault(); e.returnValue = ""; }
+});
+load();
+</script>
+</body>
+</html>
