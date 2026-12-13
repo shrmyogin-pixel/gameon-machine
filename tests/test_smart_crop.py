@@ -176,3 +176,25 @@ class Plan(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Bumpers(unittest.TestCase):
+    def test_cards_are_recognised(self):
+        black = np.zeros((90, 160), np.uint8)
+        white = np.full((90, 160), 250, np.uint8)
+        flat = np.full((90, 160), 120, np.uint8)
+        logo = np.full((90, 160), 8, np.uint8)
+        logo[40:50, 60:100] = 230                                    # a mark on black
+        rng = np.random.default_rng(1)
+        scene = rng.integers(40, 200, (90, 160)).astype(np.uint8)
+        self.assertTrue(all(sc.is_card(f) for f in (black, white, flat, logo)))
+        self.assertFalse(sc.is_card(scene))
+
+    def test_unreadable_window_counts_as_clean_and_flag_works(self):
+        with mock.patch.object(sc, "_extract", side_effect=RuntimeError("x")):
+            self.assertTrue(sc.window_is_clean(cfg(), Path("x.mp4"), 0, 3, None, 1920, 1080))
+        with mock.patch.dict(os.environ, {"MEDIA_JOB_BUMPER_GUARD": "off"}):
+            self.assertFalse(sc.bumper_guard_on(cfg()))
+        os.environ.pop("MEDIA_JOB_BUMPER_GUARD", None)
+        self.assertTrue(sc.bumper_guard_on(cfg()))
+        self.assertFalse(sc.bumper_guard_on(cfg(bumper_guard=False)))

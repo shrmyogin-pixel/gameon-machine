@@ -778,3 +778,23 @@ class TmdbPools(unittest.TestCase):
         ledger = media_job.BatchLedger(stills={"b0.jpg", "b1.jpg"})
         names = self.call(self.URL + "#take=2", data, ledger)
         self.assertEqual(names[:2], ["b2.jpg", "b3.jpg"])
+
+
+class BumperGuard(unittest.TestCase):
+    def test_starts_move_off_logo_windows_and_stay_apart(self):
+        v = Visual(Path("01_t.mp4"), "video", 120.0, None, "", "", 1920, 1080)
+        bad = lambda start: 40 <= start <= 46                       # a title card around 40-46 s
+        out = media_job.clean_starts([42.0, 43.0], 8, 110, 3.0, v, lambda vis, s, l: not bad(s) and not bad(s + l))
+        self.assertTrue(all(not bad(s) and not bad(s + 3) for s in out), out)
+        self.assertGreaterEqual(abs(out[0] - out[1]), 3.0)
+
+    def test_no_clean_window_keeps_the_wanted_start(self):
+        v = Visual(Path("01_t.mp4"), "video", 60.0, None, "", "", 1920, 1080)
+        self.assertEqual(media_job.clean_starts([20.0], 8, 40, 3.0, v, lambda *a: False), [20.0])
+
+    def test_plan_cuts_uses_the_guard_and_the_wider_edges(self):
+        v = Visual(Path("01_t.mp4"), "video", 150.0, None, "", "https://youtu.be/a", 1920, 1080)
+        seen = []
+        cuts = plan_cuts([v], [90] * 6, 1, media_job.BatchLedger(), guard=lambda vis, s, l: seen.append(s) or True)
+        self.assertTrue(seen)
+        self.assertTrue(all(8 <= c.start <= 150 - 10 - 3 + 1e-6 for c in cuts), [c.start for c in cuts])
