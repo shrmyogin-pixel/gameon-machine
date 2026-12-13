@@ -29,7 +29,8 @@ def _pill_path(w: int, h: int) -> str:
     return (f"m {r} 0 l {w - r} 0 b {w} 0 {w} {h} {w - r} {h} l {r} {h} b 0 {h} 0 0 {r} 0")
 
 
-def events(start: float, total: float, handle: str, font: str) -> list[str]:
+def events(start: float, total: float, handle: str, font: str, pill_y: int = PILL_Y, handle_y: int = HANDLE_Y,
+           label_text: str = "FOLLOW + SUBSCRIBE") -> list[str]:
     """ASS Dialogue lines: a gold pill pops in, a cursor clicks it, it turns white and the bell rings."""
     click = round(min(start + CLICK_AFTER, total - 0.5), 2)
     press = int((click - start) * 1000)
@@ -45,19 +46,19 @@ def events(start: float, total: float, handle: str, font: str) -> list[str]:
     dip = f"\\t({press - 90},{press},\\fscx93\\fscy93)"
     bounce = "\\fscx93\\fscy93\\t(0,140,\\fscx106\\fscy106)\\t(140,240,\\fscx100\\fscy100)"
     pill = _pill_path(PILL_W, PILL_H)
-    shape(4, start, click, PILL_X, PILL_Y, GOLD, pill, pop + dip, border=4)
-    shape(4, click, total, PILL_X, PILL_Y, WHITE, pill, bounce, border=4)
-    label = f"\\an5\\pos({PILL_X + 34},{PILL_Y})\\fn{font}\\fs46\\bord0\\shad0\\1c{DARK}"
-    add(5, start, total, label + "\\fad(120,0)", "FOLLOW + SUBSCRIBE")
+    shape(4, start, click, PILL_X, pill_y, GOLD, pill, pop + dip, border=4)
+    shape(4, click, total, PILL_X, pill_y, WHITE, pill, bounce, border=4)
+    label = f"\\an5\\pos({PILL_X + 34},{pill_y})\\fn{font}\\fs46\\bord0\\shad0\\1c{DARK}"
+    add(5, start, total, label + "\\fad(120,0)", label_text)
     bell_x = PILL_X - PILL_W // 2 + 62
-    shape(5, start, click, bell_x, PILL_Y, DARK, BELL)
+    shape(5, start, click, bell_x, pill_y, DARK, BELL)
     ring = "".join(f"\\t({i * 90},{(i + 1) * 90},\\frz{angle})" for i, angle in enumerate((22, -20, 16, -12, 7, 0)))
-    shape(5, click, total, bell_x, PILL_Y, DARK, BELL, ring)
-    add(5, start, total, f"\\an5\\pos({PILL_X},{HANDLE_Y})\\fn{font}\\fs40\\bord4\\3c{DARK}\\shad0\\1c{WHITE}\\fad(120,0)",
+    shape(5, click, total, bell_x, pill_y, DARK, BELL, ring)
+    add(5, start, total, f"\\an5\\pos({PILL_X},{handle_y})\\fn{font}\\fs40\\bord4\\3c{DARK}\\shad0\\1c{WHITE}\\fad(120,0)",
         handle)
     arrive = int((click - start) * 1000)
     leave = max(arrive - int(CLICK_TRAVEL * 1000), 0)
-    add(6, start, total, f"\\an7\\move({PILL_X + 300},1284,{PILL_X + 250},{PILL_Y + 14},{leave},{arrive})\\bord3\\3c{DARK}"
+    add(6, start, total, f"\\an7\\move({PILL_X + 300},{pill_y + 56},{PILL_X + 250},{pill_y + 14},{leave},{arrive})\\bord3\\3c{DARK}"
         f"\\shad0\\1c{WHITE}\\t({arrive - 80},{arrive},\\fscx82\\fscy82)\\t({arrive},{arrive + 120},\\fscx100\\fscy100)\\p1",
         CURSOR + "{\\p0}")
     return out

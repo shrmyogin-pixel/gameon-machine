@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .config import Config, expand_path
 
-COMMANDS = ("movie-tts", "movie-batch", "movie-qa", "competitors")
+COMMANDS = ("movie-tts", "movie-batch", "movie-qa", "competitors", "media-job")
 
 
 def count_arg(text: str) -> int:
@@ -42,6 +42,8 @@ def add_parsers(sub) -> None:
     check = sub.add_parser("movie-qa", help="movie Shorts stage 3: re-check the last batch")
     check.add_argument("--latest", type=count_arg, default=3, help="how many of the last batch to check")
     check.add_argument("--frames", action="store_true", help="also save a contact sheet of each in data/movie_work/qa")
+    job = sub.add_parser("media-job", help="render job folders (job.json + assets/) to reels_clean.mp4 and shorts_yt.mp4")
+    job.add_argument("--job-dir", action="append", required=True, help="a job folder, e.g. media_jobs/dune-1-2-recap (repeatable)")
     intel = sub.add_parser("competitors", help="movie mode: similar channels' patterns and scored film candidates")
     intel.add_argument("--refresh", action="store_true", help="read the channels again even if read today")
     intel.add_argument("--no-ai", action="store_true", help="signal scores only, no Claude call")
@@ -57,6 +59,24 @@ def run(cfg: Config, args, log: logging.Logger) -> int:
     console.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
     log.addHandler(console)
     try:
+        if args.command == "media-job":
+            from . import media_job
+            bad = 0
+            for folder in args.job_dir:
+                try:
+                    res = media_job.check_result(cfg, media_job.run_job(cfg, expand_path(folder)))
+                except media_job.JobError as exc:
+                    print(f"{folder}: FAILED: {exc}")
+                    bad += 1
+                    continue
+                print(f"{res.slug}: {'OK' if res.ok else 'FAILED'}  {res.notes.get('videos', 0)} trailer(s), "
+                      f"{res.notes.get('stills', 0)} still(s), {len(res.notes.get('cuts', []))} cuts")
+                for name, path in res.files.items():
+                    print(f"  {path}")
+                for problem in res.problems:
+                    print(f"  PROBLEM: {problem}")
+                bad += 0 if res.ok else 1
+            return 1 if bad else 0
         if args.command == "competitors":
             from . import competitor_intel
             return competitor_intel.run(cfg, args.refresh, not args.no_ai)
