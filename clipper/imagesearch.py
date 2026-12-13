@@ -81,6 +81,12 @@ def looks_like_ui(*blobs: str) -> bool:
     return bool(UI_HIT.search(" ".join(b for b in blobs if b)))
 
 
+# stock and photo agencies serve watermarked previews of pictures nobody here has licensed
+STOCK = re.compile(r"alamy|bridgeman|getty\s?images|shutterstock|dreamstime|istock|depositphotos|123rf|agefotostock|"
+                   r"adobe\s?stock|stock\.adobe|imago-?images|mediastorehouse|album-online|granger|everett\s?collection|"
+                   r"stock\s?photo", re.I)
+
+
 # ------------------------------------------------------------------ validation
 def validate_image(data: bytes) -> tuple[int, int] | None:
     """-> (width, height) when PIL can fully decode `data` as a picture of a sensible size and shape, else None."""
@@ -151,8 +157,12 @@ def search_commons(query: str, limit: int = 10, timeout: float = 15.0) -> list[d
 
 # ------------------------------------------------------------------ the whole hunt
 def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, known_hashes: list,
-                       start_n: int, timeout: float = 15.0) -> list[dict]:
+                       start_n: int, timeout: float = 15.0, suffixes: tuple | None = None,
+                       max_downloads: int = MAX_DOWNLOADS, unwanted=None, accept=None, extra=None,
+                       web: bool = True) -> list[dict]:
     """Up to `need` validated, distinct, topic-matched pictures saved as folder/news_image_<start_n..>.jpg.
+    `extra(query)` = more hits for a query, same shape as search_ddgs; a hit with a `credit` keeps it and is never cached.
+    `web=False` = no general web image search: Wikimedia Commons (every query) and `extra` only.
 
     -> [{'file', 'url', 'source': 'cache' | 'ddgs' | 'commons', 'width', 'height'}]. Never raises."""
     kept: list[dict] = []
@@ -177,6 +187,9 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
             target = dest()
             try:
                 info = newsimage.save_picture(f.read_bytes(), target, hashes)
+                if info and accept and not accept(target):
+                    target.unlink(missing_ok=True)
+                    info = None
             except Exception:
                 info = None
             if info:
@@ -189,7 +202,7 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
         tried: set[str] = set()
 
         def full() -> bool:
-            return len(kept) >= need or downloads >= MAX_DOWNLOADS or time.monotonic() > deadline
+            return len(kept) >= need or downloads >= max_downloads or time.monotonic() > deadline
 
         def take(hit: dict) -> bool:
             """Download and keep one search hit; True when it became one of the pictures."""
@@ -201,6 +214,9 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
             too_small = hit["width"] and hit["height"] and not big_enough(hit["width"], hit["height"])
             if too_small or not relevant(topic, hit["title"], hit["page"], url):
                 return False
+            if unwanted and (STOCK.search(f"{hit['title']} {hit['page']} {url}")
+                             or (not hit.get("year_checked") and unwanted(f"{hit['title']} {hit['page']} {url}"))):
+                return False                # a TMDB still found by title AND year is this film: its page has no year to match
             if looks_like_ui(hit["title"], url):                 # store / price / menu screenshots are not game art
                 return False
             if newsimage.GAMBLING_SOURCE.search(f"{hit['title']} {hit['page']} {url}"):
@@ -213,16 +229,18 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
                 if ctype.startswith("text/") or not validate_image(data):
                     return False
                 info = newsimage.save_picture(data, probe, hashes)   # shrinks, drops blurry, flat and duplicate pictures
-                if not info:
+                if not info or (accept and not accept(probe)):
                     return False
                 try:
-                    shutil.copyfile(probe, cache / (hashlib.sha1(url.encode()).hexdigest()[:12] + ".jpg"))
+                    if not hit.get("credit"):                        # a photo that needs its credit never loses it
+                        shutil.copyfile(probe, cache / (hashlib.sha1(url.encode()).hexdigest()[:12] + ".jpg"))
                 except OSError:
                     pass                                             # the cache is a bonus
                 final = dest()
                 probe.replace(final)
                 hashes.append(info.pop("hash"))
-                kept.append({"file": final, "url": url, "source": hit["source"], **info})
+                kept.append({"file": final, "url": url, "source": hit["source"], **info,
+                             **({"credit": hit["credit"]} if hit.get("credit") else {})})
                 return True
             except Exception as exc:
                 log.info("image search: %s failed (%s: %s)", url[:100], type(exc).__name__, str(exc)[:80])
@@ -231,13 +249,13 @@ def fetch_topic_images(topic: str, folder: Path, cache_root: Path, need: int, kn
                 probe.unlink(missing_ok=True)
 
         reserve: list[dict] = []
-        for suffix in SUFFIXES:                            # 2. search, best query first, a few pictures from each
+        for suffix in suffixes or SUFFIXES:                # 2. search, best query first, a few pictures from each
             if full():
                 break
             query = f"{topic} {suffix}"
             from_query = 0
-            commons = search_commons(query, timeout=timeout) if suffix in COMMONS_SUFFIXES else []
-            for hit in search_ddgs(query) + commons:
+            commons = search_commons(query, timeout=timeout) if (suffix in COMMONS_SUFFIXES or not web) else []
+            for hit in (search_ddgs(query) if web else []) + commons + (extra(query) if extra else []):
                 if full():
                     break
                 if from_query >= PER_QUERY:

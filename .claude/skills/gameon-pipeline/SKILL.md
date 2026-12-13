@@ -121,6 +121,135 @@ These are fixed. Change one only when the user explicitly asks for that change; 
 - **Reject** and **Mark Uploaded** delete the clip folder immediately (`lifecycle.discard`), after the story is
   recorded so it is never made again. Copies in `data/exports` are never touched.
 
+## Movie mode (`movie.bat`, `movie10.bat`)
+Movie Shorts only; every gaming rule above is unchanged.
+- `movie.bat` = 3 Shorts, `movie.bat all` / `full` = 19, one per bucket (also `movie10.bat`, `movie9.bat`), `movie.bat N` (1-30), `--bucket NAME`, `--dry-run`.
+  Order: doctor, `movie-tts` (every voiceover), `movie-batch` (renders, below-normal, one at a time), `movie-qa`.
+- comic_vs_screen (user's request): a superhero film against its comics; only differences the source states, a
+  verdict only as the source reports it; film footage only, no comic panels. `pairs` in the watchlist gives each film its
+  comic storyline article, so both plots are sources and both are credited.
+- Thirty buckets (`config/movie_watchlist.json`, `movie.BUCKET_NAMES`, in rotation order): talk_of_town, hype_watch,
+  showdown, score_sound, budget_vs_gross (`BUDGET VS GROSS`), post_credits, director_signature, actor_spotlight,
+  quote_origins, practical_stunts (`REAL STUNTS`), alternate_cut, true_story, fan_theories, announcements_roundup,
+  casting_what_if, film_connections (`HIDDEN LINKS`), critic_consensus (now also the critics-vs-audience split), micro_essay,
+  production_design, filming_locations, franchise_order (`WATCH ORDER`), global_cinema, cult_comeback (now also the
+  re-evaluation angle), trailer_poster_breakdown (`TRAILER BREAKDOWN`), easter_eggs, awards_trivia, ending_explained,
+  cinema_experiments, cast_reunions (`CAST REUNION`, careers only), comic_vs_screen. audience_split, aged_audit and
+  box_office_news were merged into those. The history buckets have their own source gates (`movie.GATES`) and script
+  checks (`movie.SCRIPT_ANGLE`). Before the writer, `movie_brief.plan` makes a cached story plan (facts traceable to the
+  source, angle, hook ideas, 115-128 word target) with Gemini / Nemotron first; no usable plan means no writer call.
+- A batch is 7 Shorts by default (`movie.bat`, `movie7.bat`). The buckets rotate: each run takes the next 7 after where
+  the last one stopped (`data/movie_rotation_state.json`, kept by bucket name; `--bucket` and `--dry-run` leave it alone;
+  `[movie] rotation = false` goes back to review-ranked order). Past the end of the list it wraps.
+- Hashtags: each rendered movie Short stores 4-5 Instagram and 4-5 TikTok tags (`analysis.json` `social_hashtags`, built by
+  `movie_hashtags.py` from the film, TMDB / Wikidata people, trend signals and the bucket, always ending `#CinemaSpark`,
+  never `#fyp` and the like). The review page shows each list with a Copy button.
+- Older rule, kept for `all`: every bucket once before any twice, cycling up to the count. A bucket with nothing left today is dropped
+  for the run and the next bucket fills its place; a slot that renders nothing is refilled from another bucket
+  (`movie_batch.refill`). With `[movie] rotation = false`, review decides the order: buckets whose Shorts were kept go first, rejected or failing ones
+  later, new ones get a small bonus (`movie_learn.py`, summary in `data/movie_playbook.md`); each bucket's kept and
+  rejected hooks reach the writer as data. `--bucket` keeps the given order.
+- talk_of_town / hype_watch / actor_spotlight / fan_theories need a big franchise, star or director in the row
+  (`settings.talk_entities`); a story several outlets run ranks higher (`movie_trends.coverage`). showdown (3-5 actors in
+  one role), director_signature and true_story have their own article lists (`"evergreen"`), moved up when the subject is
+  in today's headlines. Fan theories are told as theories and never name a user.
+- showdown follows the script (`movie_batch.follow_script`, the user's request): the writer names one actor per film
+  and says each name; every cut shows the film of the actor being talked about at that moment. Whenever an actor's
+  name is said, that cut shows a photo of them - a different one each time, none shown in the last 48 h (reused only
+  when the actor would otherwise get none) - then their film. A photo never starts more than 1 s before the name is said. Photos come only from the actor's own Wikimedia Commons category (Wikidata P373) or their Wikipedia lead photo,
+  only when the article describes an actor (never a namesake); every one is credited on the `Sources & Credits:` line.
+  Wikimedia requests are paced and stop at the first 429. Red-carpet or agency photos from web search stay refused.
+- cinema_experiments: one documented on-set experiment (real reaction, actor preparation, or practical illusion) the
+  source itself describes (`movie.EXPERIMENTS`); never injury, real distress, mistreatment or animal harm, and risky
+  preparation is never praised. Released films only. It is the one bucket with its own film list (`"evergreen"`),
+  used after the trending films, because trending titles rarely document such stories yet.
+- Under 58 s (`movie.MAX_SECONDS`), 1080x1920, same encoder, captions and yellow pill (pill words per bucket).
+- Source video audio is always stripped; sound is the voiceover and the credited music bed.
+- At least 10 visuals, every cut 2.5-4 s: muted clips first, stills filling the rest; otherwise the slot is skipped.
+- Channel: CinemaSpark, `@CinemaSparkTV` (its own text watermark, `assets/cinemaspark.png`; follow line in the
+  description; channel tags first); gaming Shorts keep the Game On mark.
+- Ending (movie only): nothing spoken wraps the Short up. The narration's last sentence is a lead-in ending "..." on a
+  connector word that runs into the opening hook when the Short repeats (`movie.LOOP_END`); sign-offs and any mention
+  of following or subscribing are refused. At most 0.15 s of quiet at the end, no music fades. A silent animated
+  Follow + Subscribe (`@CinemaSparkTV`) pill shows for the last 3 s (close-up faces are kept out of those shots) inside y 1150-1350; captions then sit at y 1040,
+  above it. Gaming Shorts never get a call-to-action.
+- Captions: no fade and no two lines at once.
+- Frame check (`movie_vet.py`): before rendering, Claude looks at a numbered sheet of every candidate; watermarks, logo
+  or title cards, posters, event photos, other productions and repeats of a shot already kept (stills are compared with the kept
+  clips) are refused. If it cannot run, QA flags the Short.
+  A film that shares its title also needs each video's description to name its year or people.
+- Cuts land on phrase ends where one is near, still 2.5-4 s. `movie-qa` also flags frozen stretches, a wrong file
+  format and a face behind the pill; `--frames` saves a contact sheet in `data/movie_work/qa/`.
+- Similar channels (`competitor_intel.py`, `settings.competitors`): public titles and view counts only, saved to
+  `data/competitor_benchmarks.json`; competitor activity adds at most 1 to buzz (still capped); only counts, never
+  their titles, reach the writer. `python -m clipper competitors` lists candidates with ai and pre scores.
+- A trending film may come back at once with different content (user's request; `film_repeat_days` 0). Never the same
+  topic: the writer is given earlier hooks about the film (`movie.earlier_note`). Never the same scene: clips and
+  stills shown in the last `scene_repeat_days` (14) are left out. Vague tease hooks are refused.
+- A film with too few clean pictures is passed over for 24 h and the batch writes, voices and renders the next
+  candidate, 3 films per slot at most (never in place of a `--film` chosen by hand, never for the roundup).
+- Framing (`movie_frame.py`): full-bleed 9:16 (face in the upper middle, slow pan / zoom) ONLY when faces are found
+  in most frames and all of them fit inside the crop (`full_bleed_fits`). Otherwise (masks, helmets, profiles, two-shots,
+  wide action, no face) the whole picture is shown at full width, centred at y about 690, over a darkened blur of itself
+  (`wide_filter`, `wide_still`): never half a character (the user's request). No letterbox bars. Title cards, tall
+  posters, interviews and featurettes are rejected. Captions and pill do not move.
+- Films come from the trend radar (`movie_trends.py`): Wikipedia page views, Netflix Top 10, US box office, trade
+  and fan-outlet feeds, trailer view counts. No social networks (Reddit now needs a sign-in, so it is not read). `catalog_fallback` is false: nothing trending = slot skipped.
+- Scores: AI = the writer's 0-10; pre-score = velocity 3 + recency 2.5 + buzz 2.5 + hook 2.
+- Never repeat a source article or hook, or film + bucket without a new article (`movie.duplicate_of`; history table). Only
+  `--film X --remake` overrides, by hand.
+- Layout: hook title only while it is spoken (2-4 s), bottom edge y=1385 with no captions under it; captions y=1290; `Source:` bottom-left y=1448; CinemaSpark badge
+  top-left; hard cuts; no black frames. Movie clips never take a gaming posting slot by themselves.
+- Hooks: 5-9 words, casual-fan curiosity, twist or reaction in the first 2 s; encyclopedia openings are refused (`movie.DRY`).
+- Footage: official studio / distributor channels in the movie watchlist, or own recordings in `assets/movies/`. A
+  channel merely named like the film never counts. A film sharing its title ("X (2026 film)") needs pictures that
+  name its year, studio or people. More footage (user's request, `movie_sources.py`, `movie_media.py`,
+  `videosearch.py`): Dailymotion, studio accounts first, then (`dailymotion_any_account`, the user's choice) other
+  accounts, ONLY those listed in `dailymotion_accounts` (established film outlets), titled "official" trailer / teaser /
+  clip / TV spot under 5 min (never a film, recording or download), one video per account, at most 2 clips each and 4 per
+  Short, flagged for review in QA, credited "as posted by" with the studio owning the footage; Internet Archive films with a public-domain / CC BY / CC BY-SA
+  licence AND the film's year; Commons clips naming the year. Never IMDb or fan edits.
+- Stills (user's request): `web_image_search` is false, so NO general web image search, no news-article pictures and
+  no old web cache (`image_cache/movies_free*`): only Wikimedia Commons, TMDB, Flickr CC and frames of the clips.
+  Set it true to bring the web search back.
+- Extra pictures, only with a key in `.env` (never printed): `TMDB_API_KEY` (trending + film stills; the TMDB notice goes in
+  the description), `FLICKR_API_KEY` (CC BY / BY-SA / CC0 / PD-mark photos, each with its own credit, never cached
+  without it). Stills still go through the frame check.
+- Facts only from RSS articles (news feeds, press wires, Disney press), English Wikipedia (credited, CC BY-SA 4.0),
+  Wikidata (CC0) and, for comic_vs_screen, the Marvel / DC Database (Fandom, CC BY-SA 3.0, credited). Article text is
+  read with trafilatura. Source check before voiceover.
+  critic_consensus needs 10-20 critics named in the source (`min_critics`) and, when the source has an audience
+  measure, contrasts it with the critics' score. A slot that cannot meet its rule is skipped, never padded.
+- Each slot follows its own pattern from `data/hook_bank.json` (movie patterns are appended, nothing else is changed);
+  no two hooks in a batch open the same way.
+- `voices/my_voice.wav` (not in git) is cloned only when `[movie] voice_clone_command` is set (`config.toml` points
+  it at the RunPod helper); with no engine or no running Pod, edge-tts at once.
+- Footage and stills never from another entry of the franchise; no stock-agency previews; letterbox bars cropped.
+- RunPod (`pod/README.md`) can make the voiceover and, with `[movie] render_on = "runpod"` (default `"local"`), run the
+  final render with NVENC (`config.toml` has it on; the code's default stays local). No fresh worker heartbeat = local at once. Preparation, QA and review stay on this PC.
+  The helper never creates, starts or stops a Pod.
+- Mature footage (gore / sexual content) is tagged on the dashboard, not skipped. No promo, deals or affiliate links.
+  `autopost = false`.
+- Beat pacing (`clipper/movie_beats.py`, notes only): voice starts by 0.6 s, the opening cut holds at most 4 s, every cut
+  1-4.6 s and most land on a spoken phrase end, no spoken outro (the Follow & Subscribe pill is silent, in the last 6 s),
+  and at most 0.25 s of quiet after the last word so the end runs straight back into the start.
+- Frame QA (`clipper/movie_qa.py`, part of the movie QA check; notes only): ghosted / overlapping captions (from
+  `captions.ass`), a dark opening or dark run, a face under the hook title or a caption, and a fixed third-party logo in a
+  free corner (top right, bottom right). Wrong-topic pictures are not judged from pixels (no big models on this 8 GB PC):
+  that stays with `screen()` and the human look at the contact sheet.
+- Voice pacing (`pacing.MOVIE_GAP`, movie only; news keeps 0.7 s -> 0.3 s): a pause over 0.45 s is cut to 0.24 s, and to
+  0.36 s after a sentence end; cuts land only in gaps between words, never inside speech, and never below ~0.18 s.
+- Caption lines for movie Shorts (`render._tidy_sizes`, 2-3 words): a line never ends on a filler word (the, of, with ...),
+  never splits a name (two capitalised words in a row), and a lone word is a last resort. Other modes keep the even split.
+  `movie_qa` warns when more than 2 captions still end on a filler word.
+- Shorts playbook numbers the rules above are tested against: a new visual every ~3 s (cuts 2.5-4 s), the hook inside the
+  first 1-3 s, completion and loop/replay matter most (a clean loop and no spoken outro), 15-60 s with peaks near 13 s and
+  60 s. Frozen or dead stretches: `freezedetect` flags a still middle of 2 s or more.
+- Routing order (declared in `clipper/movie_route.py`, logged at the start of every batch), each step with a safe local fallback: local cache (`data/image_cache`, `movie_work`) -> TMDB + Wikidata
+  (CC0) entity checks -> web pictures / footage -> RunPod only for the voice clone and the NVENC render (`EU-RO-1`, network
+  volume `kvrb8z9iat` mounted at `/workspace`, files under `/workspace/movie-voice`) -> this PC (QSV, edge-tts). Nothing
+  heavy runs here: no browser UI and no local model beyond OpenCV's Haar cascade.
+
 ## Before committing
 ```
 .venv\Scripts\python.exe -m unittest discover tests

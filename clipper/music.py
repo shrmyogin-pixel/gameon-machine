@@ -155,12 +155,16 @@ def music_gain_db(cfg: Config, path: Path, start: float, dur: float) -> float:
     return max(min(float(settings(cfg)["track_lufs"]) - got, 24.0), -30.0)
 
 
-def mix_graph(voice_in: str, music_in: str, voice_chain: str, gain_db: float, dur: float, final_lufs: float) -> str:
+def mix_graph(voice_in: str, music_in: str, voice_chain: str, gain_db: float, dur: float, final_lufs: float,
+              loop: bool = False) -> str:
     """filter_complex pieces (ending in [a]): voice chain + ducked, faded music -> amix -> loudnorm to `final_lufs`."""
     fade_out = max(dur - 2.0, 0.5)
+    fades = f"afade=t=in:st=0:d=1.2,afade=t=out:st={fade_out:.2f}:d=2"
+    if loop:                                      # a Short that repeats: only enough fade to avoid a click
+        fades = f"afade=t=in:st=0:d=0.02,afade=t=out:st={max(dur - 0.02, 0):.2f}:d=0.02"
     return (f"[{voice_in}]{voice_chain},asplit=2[va][vsc];"
             f"[{music_in}]volume={gain_db:.2f}dB,alimiter=limit=0.89:level=disabled,aresample=48000,"
-            f"afade=t=in:st=0:d=1.2,afade=t=out:st={fade_out:.2f}:d=2[mus];"
+            f"{fades}[mus];"
             f"[mus][vsc]sidechaincompress=threshold=0.09:ratio=2.2:attack=20:release=400:makeup=1[duck];"
             f"[va][duck]amix=inputs=2:duration=first:normalize=0,loudnorm=I={final_lufs:g}:TP=-1.5:LRA=11,aresample=48000[a]")
 

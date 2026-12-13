@@ -15,6 +15,43 @@ class LockedPipelineRules(unittest.TestCase):
         self.assertEqual(cfg.render["max_renders"], 1)
         self.assertFalse(cfg.raw["general"]["autopost"])
 
+    def test_movie_mode(self):
+        from clipper import movie, movie_batch
+        self.assertEqual(movie.MAX_SECONDS, 58.0)
+        self.assertEqual((movie_batch.MIN_CLIPS, movie_batch.CUT_MIN, movie_batch.CUT_MAX), (10, 2.5, 5.5))
+        wl = movie.load_watchlist()
+        self.assertEqual([b["name"] for b in wl["buckets"]], list(movie.BUCKET_NAMES))
+        self.assertEqual(len(movie.BUCKET_NAMES), 30)
+        self.assertEqual(movie.BUCKET_NAMES[0], "talk_of_town")
+        extra = wl["buckets"][-1]
+        self.assertEqual((extra["name"], extra["badge"]), ("comic_vs_screen", "COMIC VS FILM"))
+        self.assertEqual([b["name"] for b in wl["buckets"] if b.get("evergreen")],
+                         ["showdown", "score_sound", "budget_vs_gross", "director_signature", "quote_origins",
+                          "practical_stunts", "alternate_cut", "true_story", "casting_what_if", "film_connections",
+                          "production_design", "filming_locations", "franchise_order", "cult_comeback",
+                          "trailer_poster_breakdown", "awards_trivia", "cinema_experiments", "cast_reunions",
+                          "comic_vs_screen"])
+        for b in wl["buckets"]:                                  # every feed a bucket names exists
+            self.assertFalse(set(b.get("feeds") or []) - set(wl["feeds"]), b["name"])
+        self.assertFalse(wl["settings"]["catalog_fallback"])
+        self.assertGreaterEqual(wl["settings"]["min_critics"], 10)
+
+    def test_only_movie_shorts_show_the_follow_pill_and_none_speak_it(self):
+        from clipper import movie
+        from clipper.hookscore import closer_banned
+        cfg = load_config()
+        channel = movie.settings(cfg)
+        self.assertEqual((channel["channel_name"], channel["channel_handle"]), ("CinemaSpark", "@CinemaSparkTV"))
+        self.assertNotIn("cta_lines", channel)
+        self.assertRegex("Follow and subscribe to CinemaSpark for more.", movie.SIGN_OFF)
+        self.assertRegex("And that is exactly why...", movie.LOOP_END)
+        self.assertTrue(closer_banned("It ends there. Follow for more."))                     # gaming rule unchanged
+        gaming = {"hook": "Free game today", "outlet": "IGN", "badge": "FREE GAME"}
+        from clipper.news_render import build_news_ass
+        ass = build_news_ass(gaming, [[0.0, 0.4, "Free"]], 30.0)
+        self.assertNotIn("SUBSCRIBE", ass)
+        self.assertNotIn("Cta", ass)
+
     def test_video_comes_from_official_publishers_only(self):
         from clipper import videosearch as v
         cfg = load_config()

@@ -73,7 +73,7 @@ class Config:
     @property
     def ai(self) -> dict:
         defaults = {"model": "sonnet", "min_score": 6, "launch_mode": True, "launch_min_score": 4,
-                    "timeout_seconds": 240, "retries": 1}
+                    "timeout_seconds": 240, "retries": 1, "writer": "claude"}
         return {**defaults, **self.raw.get("ai", {})}
 
     @property

@@ -126,6 +126,10 @@ def check_files_and_data(cfg: Config) -> None:
     if ENV_FILE.is_file():
         status = env_key_status("GROQ_API_KEY")
         record(OK if status == "set" else WARN, "GROQ_API_KEY in .env", status)
+        tmdb = env_key_status("TMDB_API_KEY")
+        if tmdb != "set" and env_key_status("TMDB_READ_ACCESS_TOKEN") == "set":
+            tmdb = "set"
+        record(OK if tmdb == "set" else WARN, "TMDB_API_KEY in .env (film verification, trending, stills)", tmdb)
     else:
         record(FAIL, ".env", "file missing")
     for f in ("voice.md", "CLAUDE.md"):
@@ -177,6 +181,22 @@ def check_watchlist(cfg: Config) -> None:
            else "data/hook_bank.json missing or invalid; no hook patterns")
 
 
+def check_movie(cfg: Config) -> None:
+    from . import movie
+    from .config import expand_path
+    try:
+        wl = movie.load_watchlist()
+        record(OK, "movie watchlist", f"{len(wl['buckets'])} buckets, {len(wl['hook_patterns'])} hook patterns")
+    except movie.MovieError as exc:
+        record(FAIL, "movie watchlist", str(exc))
+    mode, why = movie.voice_plan(cfg, expand_path(str(movie.settings(cfg)["voice_ref"])))
+    record(OK if mode == "clone" else WARN, "movie voice", f"cloned from {why}" if mode == "clone" else f"edge-tts: {why}")
+    where = movie.settings(cfg)["render_on"]
+    record(OK if where in ("local", "runpod") else WARN, "movie render",
+           "RunPod NVENC when its worker is running, else this PC" if where == "runpod" else
+           "this PC" if where == "local" else f"unknown render_on {where!r}: rendering on this PC")
+
+
 def run_doctor(cfg: Config, deep: bool = False) -> int:
     print("gameon-clipper doctor\n")
     checks = [
@@ -188,6 +208,7 @@ def run_doctor(cfg: Config, deep: bool = False) -> int:
         lambda: check_files_and_data(cfg),
         lambda: check_news_and_watermark(cfg),
         lambda: check_watchlist(cfg),
+        lambda: check_movie(cfg),
     ]
     for check in checks:  # one broken check must not stop the others
         try:

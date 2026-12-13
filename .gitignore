@@ -4,3 +4,4 @@ data/
 __pycache__/
 *.pyc
 assets/music/*.mp3
+voices/

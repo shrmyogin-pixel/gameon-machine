@@ -76,7 +76,7 @@ def story_keys(url: str | None, title: str | None) -> list[str]:
 
 def clips_story(cfg: Config, clip: dict) -> tuple[str, str] | None:
     """(article URL, RSS headline) of a news clip, else None."""
-    if clip.get("platform") != "news" or not clip.get("source_url"):
+    if clip.get("platform") not in ("news", "movie") or not clip.get("source_url"):
         return None
     headline = ""
     for path in (clip.get("analysis_path"), str(cfg.clips_dir / clip["folder"] / "analysis.json")):

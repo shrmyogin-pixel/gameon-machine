@@ -10,6 +10,7 @@ Pure functions except trim_audio(). Nothing is trimmed when no gap is longer tha
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from .config import Config
@@ -19,16 +20,22 @@ log = logging.getLogger("clipper")
 MAX_GAP = 0.7           # a pause longer than this is dead air
 KEEP_GAP = 0.3          # ...and is cut down to this (a natural breath)
 MIN_SAVED = 0.15        # not worth an audio re-encode below this total
+SENTENCE_END = re.compile(r"[.!?…][\"')\]]*$")
+# Movie Shorts (idea from hyperframe-pro's trim-vo: cap every inter-word pause, never below ~0.18 s or it sounds clipped):
+# pauses over 0.45 s shrink to 0.24 s, and to 0.36 s after a sentence so the next one still lands as a new thought.
+MOVIE_GAP = {"max_gap": 0.45, "keep_gap": 0.24, "sentence_keep": 0.36}
 
 
-def plan_trim(words: list, max_gap: float = MAX_GAP, keep_gap: float = KEEP_GAP) -> list[tuple[float, float]]:
+def plan_trim(words: list, max_gap: float = MAX_GAP, keep_gap: float = KEEP_GAP,
+              sentence_keep: float | None = None) -> list[tuple[float, float]]:
     """Silent stretches to cut: for every gap between consecutive words longer than max_gap, everything except keep_gap
-    (half of it kept on each side of the cut)."""
+    (half of it kept on each side of the cut); after a sentence end `sentence_keep` is kept instead when it is given."""
     cuts = []
     for prev, nxt in zip(words, words[1:]):
         gap = nxt[0] - prev[1]
-        if gap > max_gap:
-            half = keep_gap / 2
+        keep = sentence_keep if sentence_keep and SENTENCE_END.search(str(prev[2])) else keep_gap
+        if gap > max(max_gap, keep):
+            half = keep / 2
             cuts.append((round(prev[1] + half, 3), round(nxt[0] - half, 3)))
     return cuts
 
@@ -57,9 +64,10 @@ def trim_audio(cfg: Config, src: Path, cuts: list[tuple[float, float]]) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def tighten(cfg: Config, mp3: Path, words: list, dur: float) -> tuple[list, float, float]:
-    """-> (words, duration, seconds removed). Never raises: on any problem the original audio and words are kept."""
-    cuts = plan_trim(words)
+def tighten(cfg: Config, mp3: Path, words: list, dur: float, **limits) -> tuple[list, float, float]:
+    """-> (words, duration, seconds removed). `limits`: max_gap / keep_gap / sentence_keep for plan_trim (default: the news
+    values). Never raises: on any problem the original audio and words are kept."""
+    cuts = plan_trim(words, **limits)
     saved = sum(b - a for a, b in cuts)
     if saved < MIN_SAVED:
         return words, dur, 0.0

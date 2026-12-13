@@ -38,6 +38,19 @@ MAX_BODY = 64 * 1024
 CHUNK = 256 * 1024
 
 
+def social_hashtags(clip: dict, cfg: Config) -> dict:
+    """{"instagram": [...], "tiktok": [...]} of a movie Short, from its analysis.json (never a path from the browser)."""
+    try:
+        from . import movie_hashtags
+        path = cfg.clips_dir / clip["folder"] / "analysis.json"
+        if clip.get("platform") != "movie" or not path.is_file():
+            return {"instagram": [], "tiktok": []}
+        return movie_hashtags.from_analysis(json.loads(path.read_text(encoding="utf-8")))
+    except Exception:
+        log.exception("review: could not read the hashtags of %s", clip.get("folder"))
+        return {"instagram": [], "tiktok": []}
+
+
 def clip_view(clip: dict, cfg: Config) -> dict:
     """What the browser gets for one clip: the row plus media urls and the editable/locked description."""
     out = {k: v for k, v in clip.items() if k not in ("clip_path", "thumb_path", "frames_path", "analysis_path")}
@@ -50,6 +63,8 @@ def clip_view(clip: dict, cfg: Config) -> dict:
     out["files_deleted"] = bool(clip.get("files_deleted_at"))
     local = None if out["files_deleted"] else clip_local_path(clip, cfg)
     out["local_path"] = str(local) if local else None
+    social = social_hashtags(clip, cfg)
+    out["hashtags_instagram"], out["hashtags_tiktok"] = social["instagram"], social["tiktok"]
     return out
 
 

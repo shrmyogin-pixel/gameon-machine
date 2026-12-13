@@ -67,10 +67,18 @@ def article_text(url: str, timeout: float) -> str:
     try:
         from bs4 import BeautifulSoup
         raw, _ = newsimage.download_retry(url, 3_000_000, timeout, truncate=True, tries=2)
-        soup = BeautifulSoup(raw.decode("utf-8", "replace"), "html.parser")
-        node = soup.find("article") or soup
+        html = raw.decode("utf-8", "replace")
+        soup = BeautifulSoup(html, "html.parser")
         meta = [m.get("content", "") for m in soup.find_all("meta")
                 if (m.get("property") or m.get("name")) in ("og:title", "og:description", "description")]
+        try:                                                  # trafilatura finds the article body and drops menus / related links
+            import trafilatura
+            body = trafilatura.extract(html, include_comments=False, include_tables=False, favor_precision=True) or ""
+            if len(body) >= 400:
+                return " ".join([*meta, body])
+        except Exception:
+            pass                                              # not installed or it failed: the plain reading below
+        node = soup.find("article") or soup
         return " ".join([*meta, *(p.get_text(" ", strip=True) for p in node.find_all(["h1", "h2", "p", "li", "time"]))])
     except Exception as exc:
         log.info("fact check: could not read the article (%s: %s)", type(exc).__name__, str(exc)[:80])

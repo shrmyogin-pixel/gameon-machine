@@ -17,6 +17,7 @@ import logging
 import math
 from pathlib import Path
 
+from . import movie_cta
 from .buckets import badge_label
 from .config import Config
 from .hookscore import words_of
@@ -32,6 +33,10 @@ PICTURE_TIMEOUT = 600          # a picture render that takes longer than this is
 KB_ZOOM = 0.14                 # Ken Burns: a still picture zooms from 1.00x to 1.14x within its cut, so it never sits
 WHITE, BLACK = "&H00FFFFFF&", "&H00101010&"             # hook and captions: white on a black outline, gold accent (BGR)
 BADGE_YELLOW, BADGE_TEXT = "&H0000D4FF&", "&H00141414&"   # category badge: plain solid yellow, near-black text (BGR)
+TV_RANGE = "scale=out_range=tv,"        # a JPEG is full range; an opening still would make the whole file yuvj420p
+MOVIE_HOOK_BOTTOM = 1385                              # the opening title ends here, below the faces
+MOVIE_CAPTION_Y, MOVIE_SOURCE = 1290, (48, 1448)      # movie Shorts: lower-middle captions, source in the corner
+MOVIE_MARK = (36, 96, 150, 0.85)                      # x, y, width, opacity of the channel badge, top left
 KICKER_Y, NEWS_HOOK_Y = 150, 235      # kicker chip then the big hook, both below the Shorts top bar
 IMAGE_CUT = (2.0, 2.5)         # seconds a still picture stays on screen
 VIDEO_CUT = (3.0, 4.0)         # seconds a video clip stays on screen
@@ -62,10 +67,14 @@ def build_news_ass(info: dict, words: list, dur: float) -> str:
     hook = _ass_text(mask(info["hook"]).upper())
     n = len(words_of(hook))
     hook_size = 118 if n <= 5 else 104 if n <= 8 else 90
+    if info.get("layout") == "movie":
+        hook_size = min(hook_size, 92)
     subject = (info.get("subjects") or [info.get("headline") or info["hook"]])[0]
-    kicker = badge_label(info.get("bucket", ""), info.get("kind", "news"), subject)
+    kicker = info.get("badge") or badge_label(info.get("bucket", ""), info.get("kind", "news"), subject)
     source = _ass_text(mask(f"Source: {info['outlet']}"))
-    total = dur + TAIL_SECONDS
+    total = dur + float(info.get("tail", TAIL_SECONDS))
+    cta_style = (f"Style: Cta,{f['head']},46,{WHITE},&H000000FF,{BLACK},&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n"
+                 if info.get("layout") == "movie" and info.get("cta") else "")
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -79,17 +88,36 @@ Style: Hook,{f['Hook']},{hook_size},{WHITE},&H000000FF,{BLACK},&H00000000,0,0,0,
 Style: Cap,{f['Cap']},{f['cap_size']},{WHITE},&H000000FF,{BLACK},&H00000000,0,0,0,0,100,100,1,0,1,9,6,5,90,90,0,1
 Style: Kicker,{f['head']},46,{BADGE_TEXT},&H000000FF,{BADGE_YELLOW},{BADGE_YELLOW},0,0,0,0,100,100,3,0,3,14,0,8,90,90,0,1
 Style: Src,{f['head']},34,&H00F0F0F0,&H000000FF,{BLACK},&H96000000,0,0,0,0,100,100,0,0,1,5,3,8,90,90,0,1
-
+{cta_style}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     t0, t1 = _ass_time(0), _ass_time(total)
+    movie = info.get("layout") == "movie"                 # CinemaSpark: nothing sits over faces
+    hook_end = _ass_time(min(float(info.get("hook_seconds") or total), total)) if movie else t1
     def ev(layer: int, style: str, x: int, y: int, tags: str, text: str, an: int = 8) -> str:
         return f"Dialogue: {layer},{t0},{t1},{style},,0,0,0,,{{\\an{an}\\pos({x},{y}){tags}}}{text}"
-    lines = [ev(2, "Hook", W // 2, NEWS_HOOK_Y, "\\blur1" + pop_tags(260), accent_text(hook, ACCENT, WHITE)),
+    headline = (ev(2, "Hook", W // 2, MOVIE_HOOK_BOTTOM, "\\blur1" + pop_tags(260), accent_text(hook, ACCENT, WHITE), an=2)
+                if movie else ev(2, "Hook", W // 2, NEWS_HOOK_Y, "\\blur1" + pop_tags(260), accent_text(hook, ACCENT, WHITE)))
+    if movie:                                              # the title says those words: no captions under it
+        shown_from = float(info.get("hook_seconds") or 0)
+        words = [w for w in words if w[0] >= shown_from - 0.25]
+    cta = info.get("cta") if movie else None               # {"from": seconds, "handle": "@..."}: the ending pill
+    if movie:                          # the title is gone, with no fade, before the first caption is on screen
+        first = words[0][0] if words else total
+        hook_end = _ass_time(min(float(info.get("hook_seconds") or total), first, total))
+        headline = headline.replace("\fad(90,60)", "\fad(90,0)")
+    lines = [headline.replace(f",{t1},Hook,", f",{hook_end},Hook,", 1),
              ev(3, "Kicker", W // 2, KICKER_Y, pop_tags(240, 60, 110), kicker),
-             ev(0, "Src", W // 2, 1330, "", source)]
-    lines += pop_caption_events(words, 0.0, dur + 0.05, lang, y=CAPTION_Y, size=f["cap_size"])
+             ev(0, "Src", MOVIE_SOURCE[0], MOVIE_SOURCE[1], "", source, an=1) if movie else ev(0, "Src", W // 2, 1330, "", source)]
+    captions = pop_caption_events(words, 0.0, total if movie else dur + 0.05, lang,
+                                  y=MOVIE_CAPTION_Y if movie else CAPTION_Y, size=f["cap_size"], solid=movie)
+    if cta:                                                # narration runs under the pill: its captions move above it
+        captions = [line.replace(f"\\pos({W // 2},{MOVIE_CAPTION_Y})", f"\\pos({W // 2},{movie_cta.CAPTION_Y_ABOVE})")
+                    if line.split(",")[2] > _ass_time(float(cta["from"])) else line for line in captions]
+    lines += captions
+    if cta:
+        lines += movie_cta.events(float(cta["from"]), total, _ass_text(cta["handle"]), f["head"])
     return header + "\n".join(lines) + "\n"
 
 
@@ -213,9 +241,16 @@ def is_video(path: Path) -> bool:
     return Path(path).suffix.lower() == ".mp4"
 
 
-def video_chain(i: int, frames: int) -> str:
-    """A gameplay / trailer clip as one segment: a square crop of the footage over a blurred fill of itself."""
+def full_frame_chain(i: int, frames: int, framing: str) -> str:
+    """A movie clip filling the whole 1080x1920 frame (movie_frame.clip_filter): no bars, no blurred border."""
     return (f"[{i}:v]fps={FPS},tpad=stop_mode=clone:stop_duration=3,trim=end_frame={frames},setpts=PTS-STARTPTS,"
+            f"{framing},format=yuv420p,settb=AVTB[z{i}]")
+
+
+def video_chain(i: int, frames: int, crop: str = "") -> str:
+    """A gameplay / trailer clip as one segment: a square crop of the footage over a blurred fill of itself."""
+    trim_bars = f"{crop}," if crop else ""
+    return (f"[{i}:v]{trim_bars}fps={FPS},tpad=stop_mode=clone:stop_duration=3,trim=end_frame={frames},setpts=PTS-STARTPTS,"
             f"split[va{i}][vb{i}];[va{i}]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=8:2,"
             f"scale={W}:{H}[bg{i}];[vb{i}]scale={W}:{W}:force_original_aspect_ratio=increase,crop={W}:{W}[fg{i}];"
             f"[bg{i}][fg{i}]overlay=0:(H-h)/2,setsar=1,format=yuv420p,settb=AVTB[z{i}]")
@@ -244,10 +279,10 @@ def usable_pictures(files) -> list[Path]:
 def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visuals: list[Path], track: dict | None) -> dict:
     from . import music as music_lib
     from .worker import probe_duration
-    mp3 = folder / "voiceover.mp3"
+    mp3 = folder / info.get("voice_file", "voiceover.mp3")
     if not mp3.is_file():
-        raise RenderError("voiceover.mp3 is missing")
-    total = dur + TAIL_SECONDS
+        raise RenderError(f"{mp3.name} is missing")
+    total = dur + float(info.get("tail", TAIL_SECONDS))
     ass = folder / "captions.ass"
     scrim = folder / "scrim.png"
     made: list[Path] = []
@@ -258,7 +293,12 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
     if not visuals:
         raise RenderError("no usable real picture to show (placeholders are not allowed)")
     dense = info.get("dense")
-    if dense:                                                  # every visual once, equal time each
+    if info.get("exact_cuts"):                                 # movie Shorts: the caller chose the visuals
+        lengths = info.get("cut_seconds") or []
+        if len(lengths) != len(visuals):                       # a picture was dropped: equal cuts
+            lengths = [total / len(visuals)] * len(visuals)
+        segs = list(enumerate(lengths))
+    elif dense:                                                # every visual once, equal time each
         floor = DENSE_VIDEOS if dense == "video" else DENSE_PHOTOS
         n = dense_count(total, len(visuals), dense)
         if n < floor:
@@ -273,25 +313,38 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
         scrim_png(scrim)
         chains = []
         k = len(segs)
-        xf = XFADE if k > 1 else 0.0
+        hard = bool(info.get("hard_cuts"))                    # movie Shorts: no blended in-between frames
+        xf = XFADE if k > 1 and not hard else 0.0
         cuts = [sum(sec for _, sec in segs[:i]) for i in range(k + 1)]      # cut times T_0..T_k (T_k = total)
         for i, (vi, seconds) in enumerate(segs):
             # each picture runs a little past its cut so the next one can fade/slide in over it
-            n = round((seconds + (xf if i < k - 1 else 0.0)) * FPS)
+            n = (round(cuts[i + 1] * FPS) - round(cuts[i] * FPS) if hard
+                 else round((seconds + (xf if i < k - 1 else 0.0)) * FPS))
             if is_video(visuals[vi]):
-                args += ["-i", visuals[vi]]
-                chains.append(video_chain(i, n))
+                args += ["-an", "-i", visuals[vi]]                  # source audio is never even decoded
+                framed = (info.get("crops") or {}).get(str(visuals[vi]), "")
+                chains.append(full_frame_chain(i, n, framed) if info.get("framing") == "focus"
+                              else video_chain(i, n, framed))
                 continue
             anchors = (0.5, 0.3, 0.7, 0.45, 0.6)
-            vis = prep_visual(visuals[vi], folder / f"visual_{i}.jpg", anchors[(seed + i) % len(anchors)])
+            focused = info.get("framing") == "focus"
+            if focused:                                        # movie Shorts: centred on the face / action
+                from .movie_frame import prep_still, still_motion
+                vis = prep_still(visuals[vi], folder / f"visual_{i}.jpg")
+                move = still_motion(seed + i, n)
+            else:
+                vis = prep_visual(visuals[vi], folder / f"visual_{i}.jpg", anchors[(seed + i) % len(anchors)])
+                move = motion(seed + i, n)
             made.append(vis)
             args += ["-loop", "1", "-framerate", str(FPS), "-t", f"{n / FPS:.3f}", "-i", vis]
-            chains.append(f"[{i}:v]zoompan={motion(seed + i, n)}:d=1:s={W}x{H}:fps={FPS},eq=saturation=1.2:contrast=1.08:brightness=0.02,"
-                           f"setsar=1,format=yuv420p,settb=AVTB[z{i}]")
+            chains.append(f"[{i}:v]zoompan={move}:d=1:s={W}x{H}:fps={FPS},eq=saturation=1.2:contrast=1.08:brightness=0.02,"
+                           f"setsar=1,{TV_RANGE if focused else ''}format=yuv420p,settb=AVTB[z{i}]")
         args += ["-i", mp3, "-i", scrim]
         voice_idx, scrim_idx, next_idx = k, k + 1, k + 2
         joins, prev = [], "z0"
-        for i in range(1, k):                                   # varied transition at every cut
+        if hard and k > 1:
+            joins, prev = ["".join(f"[z{i}]" for i in range(k)) + f"concat=n={k}:v=1:a=0[vc]"], "vc"
+        for i in range(1, 1 if hard else k):                                   # varied transition at every cut
             name = TRANSITIONS[(seed + i) % len(TRANSITIONS)]
             joins.append(f"[{prev}][z{i}]xfade=transition={name}:duration={xf}:offset={cuts[i]:.3f}[x{i}]")
             prev = f"x{i}"
@@ -309,12 +362,17 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
             music_idx = next_idx
             next_idx += 1
             audio = music_lib.mix_graph(f"{voice_idx}:a", f"{music_idx}:a", voice_chain, gain, dur,
-                                        float(music_lib.settings(cfg)["final_lufs"]))
+                                        float(music_lib.settings(cfg)["final_lufs"]), loop=bool(info.get("loop")))
             music_info = {"title": music_lib.safe_title(track), "file": track.get("file"), "gain_db": round(gain, 1),
                           "start_s": start, "attribution": music_lib.attribution_line(track)}
         else:
             audio = f"[{voice_idx}:a]{voice_chain}[a]"
         wm = watermark_parts(cfg, index=next_idx)
+        if info.get("watermark"):                              # the movie channel's own badge, top left
+            x, y, width, opacity = MOVIE_MARK
+            wm = (Path(info["watermark"]),
+                  (f"[{next_idx}:v]format=rgba,scale={width}:-1:flags=lanczos,colorchannelmixer=aa={opacity:g}[wm]",
+                   f"overlay=x={x}:y={y}"))
         video = (f"{head};{wm[1][0]};[vs][wm]{wm[1][1]},{sub},format=yuv420p[v]" if wm
                  else f"{head};[vs]{sub},format=yuv420p[v]")
         if wm:
@@ -324,9 +382,18 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
                  "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", f"{total:.3f}",
                  "-metadata", f"title={info['title']}", "-metadata", f"comment=Source: {info['outlet']}"]
         out, tmp = folder / "clip.mp4", folder / "clip.part.mp4"
+        rendered_on, used = "local", encoder
         try:
-            with _slot(cfg):
-                _ffmpeg(cfg, [*args, tmp], timeout=PICTURE_TIMEOUT)
+            with _slot(cfg):                                  # one render at a time, wherever it runs
+                remote = info.get("remote_render")           # movie Shorts with [movie] render_on = "runpod"
+                if remote:
+                    try:
+                        used, rendered_on = remote(cfg, args, encoder, ass, total, tmp), "runpod"
+                    except Exception as exc:
+                        log.warning("[%s] not rendered on the Pod (%s); rendering here", folder.name, str(exc)[:200])
+                        tmp.unlink(missing_ok=True)
+                if rendered_on == "local":
+                    _ffmpeg(cfg, [*args, tmp], timeout=PICTURE_TIMEOUT)
             tmp.replace(out)
             _ffmpeg(cfg, ["-ss", "1.5", "-i", out, "-frames:v", "1", "-q:v", "2", folder / "thumb.jpg"])
         finally:
@@ -338,8 +405,8 @@ def _render(cfg: Config, folder: Path, info: dict, words: list, dur: float, visu
             f.unlink(missing_ok=True)
     final = music_lib.measure_lufs(cfg, out, 0.0, total)
     log.info("[%s] news render: encoder %s, %.1fs, %d visual(s) in %d cut(s), music %s, final %s LUFS, watermark %s",
-             folder.name, encoder, total, len(visuals), len(segs), music_info["title"] if music_info else "none",
+             folder.name, used, total, len(visuals), len(segs), music_info["title"] if music_info else "none",
              f"{final:.1f}" if final is not None else "?", "on" if wm else "off")
-    return {"layout": "news", "encoder": encoder, "duration_s": round(total, 2), "watermark": bool(wm),
+    return {"layout": "news", "encoder": used, "rendered_on": rendered_on, "duration_s": round(total, 2), "watermark": bool(wm),
             "background": "picture", "visuals": len(visuals), "cuts": len(segs),
             "music": music_info, "final_lufs": round(final, 1) if final is not None else None}

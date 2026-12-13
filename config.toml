@@ -54,6 +54,12 @@ launch_mode = false         # true = channel-launch mode: use launch_min_score i
 launch_min_score = 4
 timeout_seconds = 240       # per Claude call
 retries = 1                 # extra attempts when the reply is not valid JSON / exit code != 0
+writer = "auto"             # claude -> nemotron -> gemini -> openrouter(free); see clipper/llm.py
+                            # see clipper/nemotron.py). All checks after the writer apply to both, unchanged.
+prescreen = true            # Nemotron Nano (NEMOTRON_NANO_MODEL) skips a source that clearly breaks --note before the writer reads it
+                            # (only runs when --note is given; fails open; see clipper/prescreen.py)
+vetter = "claude"           # Claude only (Gemini was out of quota); "gemini" puts Gemini first again
+                            # needs GEMINI_API_KEY and a working GEMINI_VISION_MODEL in .env; any failure falls back to Claude)
 
 [render]
 max_renders = 1             # video renders running at the same time (1 keeps the PC usable)
@@ -83,7 +89,47 @@ width = 170                        # pixels on the 1080x1920 frame
 margin = 36
 corner = "left"                    # "left" or "right"; bottom, above the y=1450 safe-zone line
 
+# ---- Movie Shorts: movie.bat (sources and buckets are in config/movie_watchlist.json) ----
+[movie]
+voice_ref = "voices/my_voice.wav"    # your voice sample (kept out of git)
+# Voice cloning runs only if you set a program here; {ref}, {text_file} and {out} (a .wav) are filled in. [] = edge-tts.
+# Example: voice_clone_command = ['C:\voice\clone.exe', "--ref", "{ref}", "--text-file", "{text_file}", "--out", "{out}"]
+# RunPod GPU cloning: see pod/README.md for the line to put here.
+voice_clone_command = ['.venv\Scripts\python.exe', "-m", "clipper", "runpod", "voice", "--ref", "{ref}", "--text-file", "{text_file}", "--out", "{out}"]
+voice_clone_timeout = 900
+brief = true                       # plan each Short BEFORE the writer (clipper/movie_brief.py): facts, angle, hook ideas; cached 12 h
+visuals_first = true     # gather + frame-check a film's clips and stills BEFORE the script is written or voiced (a film that cannot be illustrated costs no writer call)
+research_search = false   # Gemini grounded search: off (quota); true to turn it back on
+# writer_attempts = 3                # sources the writer is shown per slot (default 3; critic_consensus and talk_of_town get 5 unless this is set)
+# Where the final movie render runs: "local" (this PC, h264_qsv) or "runpod" (NVENC on your Pod while
+# pod/voice_worker.py is running there, otherwise this PC at once). One render at a time either way.
+render_on = "runpod"
+channel_name = "CinemaSpark"
+channel_handle = "@CinemaSparkTV"
+watermark_file = "assets/cinemaspark.png"     # drawn automatically; replace it with your own transparent logo
+script_min_words = 105               # about 40-52 seconds spoken; a movie Short is always under 58 seconds
+script_max_words = 135
+
 # ---- Breaking News Engine: python -m clipper news (feeds come from the [[feeds]] list below) ----
+# ---- RunPod batch Pod: movie.bat creates it, runs voice + NVENC render inside it, then terminates it ----
+# Whichever cap is hit first ends the Pod (a separate watchdog process enforces them; RunPod's own stop-after never worked).
+[runpod]
+auto = true                  # false = never create a Pod (start one by hand, or work locally)
+max_minutes = 90             # hard runtime cap per batch
+max_usd = 2.00               # hard spend cap per batch
+gpus = ["NVIDIA L4", "NVIDIA GeForce RTX 5090", "NVIDIA GeForce RTX 4090"]   # tried in this order (L4 first: the 4090 host had no NVENC on 6 Dec); a type that gave no NVENC goes last on the retry; only types stocked in EU-RO-1 (the volume)
+
+# ---- Model router (clipper/llm.py): ordered fallbacks per job; OpenRouter is FREE models only ----
+[llm]
+api_timeout = 45             # seconds one model call may take before the next model is tried (was 90: the dry runs lost minutes to timeouts)
+# Claude only for now: Nemotron, Gemini and OpenRouter were timing out or out of quota and only added minutes. To bring them
+# back: writer = ["nemotron", "gemini", "claude", "openrouter"], research = ["gemini", "nemotron", "openrouter", "claude"],
+# vet = ["gemini", "claude", "openrouter"], screen = ["nemotron", "gemini", "openrouter"].
+writer = ["claude"]
+research = ["claude"]                          # the story plan before the writer
+vet = ["claude"]                               # frames
+screen = ["nemotron", "gemini", "openrouter"]   # the cheap pre-screen: Nano first, never Claude
+
 [news]
 hours = 12                         # only stories newer than this
 gta_hours = 48                     # gta.bat / news --only-gta look back further: there are fewer GTA stories
@@ -114,7 +160,7 @@ images_min = 8                     # fewer unique real pictures than this -> top
 images_max = 10                    # 8-10 real pictures per Short, 2-2.5 s each (never generated cards or text slides)
 images_floor = 5                   # still fewer than this after the screenshot search -> the story is skipped
 image_timeout = 15                 # seconds per picture / article-page download (each is retried)
-wikimedia_contact = ""             # website or e-mail sent to Wikimedia only, as its robot policy asks; "" = slower (10 requests a minute)
+wikimedia_contact = ""             # website or e-mail sent to Wikimedia only, as its robot policy asks; "" = slower (10 requests a minute); or set WIKIMEDIA_CONTACT in .env (kept out of git)
 # Article pictures: og:image, twitter:image, <picture>/srcset/data-src and in-article <img> (at least 1000x560 and in focus, no logos/ads).
 # Top-up pictures: "<game> screenshot" / "<game> gameplay" via ddgs (DuckDuckGo Images) + Wikimedia Commons, cached in
 # data/image_cache/<game>/ and validated with PIL + OpenCV before use.

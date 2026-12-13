@@ -107,7 +107,7 @@ def plan(cfg: Config, clips: list[dict], now: datetime | None = None) -> dict[in
     for rank, c in promo_last:                                  # 3) the automatic ranking fills what is left
         if c["id"] in out:
             continue
-        if free and not c.get("sensitive") and c.get("moment_kind") != "promo":      # promo never takes a slot by itself
+        if free and not c.get("sensitive") and c.get("moment_kind") not in ("promo", "movie"):   # nor does another channel
             name = free.pop(0)
             out[c["id"]] = {"platform": "youtube", "slot": name, "at": slot_at[name], "rank": rank}
         else:
