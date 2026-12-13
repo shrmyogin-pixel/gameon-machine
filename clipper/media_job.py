@@ -661,27 +661,185 @@ def measure_lufs(cfg: Config, path: Path) -> float | None:
     return float(m[1]) if m else None
 
 
-# ------------------------------------------------------------------ credits
-def write_description(job: dict, visuals: list[Visual], track: dict | None, out: Path) -> None:
-    lines = [job["badge"].title() + ": " + job["slug"].replace("-", " "), "", "Sources & Credits:"]
-    seen = set()
-    for number, url in enumerate(job["sources"], 1):
-        name = ""
-        for v in visuals:
-            if v.path.name.startswith(f"{number:02d}_") and v.credit:
-                name = v.credit.split(" | ")[0].strip()
-        host = urllib.parse.urlparse(url).netloc.replace("www.", "")
-        label = f"{name} (YouTube)" if name and "youtu" in host else ("TMDB" if "themoviedb" in host else host)
-        if url not in seen:
-            lines.append(f"- {label}: {url}")
-            seen.add(url)
-    if any("themoviedb" in u for u in job["sources"]):
-        from .movie_media import TMDB_NOTICE
-        lines.append(TMDB_NOTICE)
-    credit = music.attribution_line(track)
-    if credit:
-        lines.append(credit)
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+# ------------------------------------------------------------------ upload metadata
+# The same fields the review dashboard shows for a movie Short (title 10-60 characters, a one-line description of at
+# most 90, 8-15 tags led by the channel's, YouTube hashtags, 4-5 Instagram and 4-5 TikTok hashtags) and the same
+# upload-sheet layout as export.py; the description ends with the required "Sources & Credits:" line.
+BADGE_BUCKET = {                       # the film bucket a badge belongs to (movie_hashtags.CATEGORY); job.json "bucket" wins
+    "TRAILER BREAKDOWN": "trailer_poster_breakdown", "MARVEL BREAKDOWN": "trailer_poster_breakdown",
+    "MARVEL THEORY": "fan_theories", "MONSTERVERSE RECAP": "franchise_order", "CINEMA SPARK": "talk_of_town",
+}
+TITLE_MIN, TITLE_MAX, DESCRIPTION_MAX = 10, 60, 90
+TAGS_MIN, TAGS_MAX = 8, 15
+FILLER_TAGS = ["movie news", "movie trailer", "film facts", "movie breakdown", "cinema", "movie shorts"]
+EXPORT_NAMES = {"reels_clean.mp4": "Instagram Reels / TikTok (no Subscribe badge)",
+                "shorts_yt.mp4": "YouTube Shorts (Subscribe + bell)"}
+
+
+def _cut_at_word(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—") if " " in text[:limit] else text[:limit]
+
+
+def clean_source_link(url: str) -> str:
+    """The page to credit: a YouTube watch link without the time stamp, a TMDB film page without /images or #pick."""
+    parts = urllib.parse.urlparse(url)
+    host = parts.netloc.lower()
+    if "youtube.com" in host:
+        v = urllib.parse.parse_qs(parts.query).get("v", [""])[0]
+        return f"https://www.youtube.com/watch?v={v}" if v else url.split("#")[0]
+    if "youtu.be" in host:
+        return f"https://www.youtube.com/watch?v={parts.path.strip('/')}"
+    m = re.match(r"(/movie/\d+[^/]*)", parts.path)
+    if "themoviedb.org" in host and m:
+        return f"https://www.themoviedb.org{m[1]}"
+    return url.split("#")[0]
+
+
+def used_sources(job: dict, plan: dict, assets: Path) -> list[dict]:
+    """The job's sources that the cuts really use, in source order: [{number, url, link, kind, outlet}]."""
+    numbers = sorted({int(m[1]) for c in plan.get("cuts", []) if (m := re.match(r"(\d+)_", str(c.get("file", ""))))})
+    out = []
+    for n in numbers:
+        if not 1 <= n <= len(job["sources"]):
+            continue
+        url = job["sources"][n - 1]
+        link = clean_source_link(url)
+        if "youtu" in urllib.parse.urlparse(url).netloc:
+            channel = ""
+            for p in sorted(assets.glob(f"{n:02d}_*.credit.txt")):
+                channel = p.read_text(encoding="utf-8", errors="replace").split(" | ")[0].strip()
+            outlet = f"{channel} (YouTube)" if channel and channel != "NA" else "YouTube"
+            kind = "trailer"
+        elif "themoviedb" in urllib.parse.urlparse(url).netloc:
+            outlet, kind = "TMDB", "still"
+        else:
+            outlet, kind = urllib.parse.urlparse(url).netloc.replace("www.", ""), "other"
+        out.append({"number": n, "url": url, "link": link, "kind": kind, "outlet": outlet})
+    return out
+
+
+def default_title(job: dict) -> str:
+    first = re.split(r"(?<=[.!?])\s+", job["script"])[0].rstrip(".!?")
+    title = _cut_at_word(first, TITLE_MAX)
+    if len(title) < TITLE_MIN:
+        title = _cut_at_word(f"{job['badge'].title()}: {job['slug'].replace('-', ' ')}", TITLE_MAX)
+    return title
+
+
+def default_description(job: dict) -> str:
+    sentences = re.split(r"(?<=[.!?])\s+", job["script"])
+    return _cut_at_word(sentences[1] if len(sentences) > 1 else sentences[0], DESCRIPTION_MAX)
+
+
+def build_upload_pack(cfg: Config, job: dict, plan: dict, track: dict | None, assets: Path) -> dict:
+    """Everything the upload form needs for one job. Raises JobError when an authored field breaks a review rule."""
+    from . import movie, movie_hashtags, movie_media
+    chan = movie.settings(cfg)
+    bucket = str(job.get("bucket") or BADGE_BUCKET.get(job["badge"].upper(), "talk_of_town"))
+    films = [str(f) for f in job.get("films") or []]
+    actors = [str(a) for a in job.get("actors") or []]
+    title = mask(str(job.get("title") or default_title(job)).strip())
+    if not TITLE_MIN <= len(title) <= TITLE_MAX:
+        raise JobError(f"title must be {TITLE_MIN}-{TITLE_MAX} characters, got {len(title)}: {title!r}")
+    description = mask(_cut_at_word(str(job.get("description") or default_description(job)), DESCRIPTION_MAX))
+
+    sources = used_sources(job, plan, assets)
+    credit = "Sources & Credits: " + "; ".join(dict.fromkeys(f"{s['outlet']}, {s['link']}" for s in sources))
+    if not sources:
+        raise JobError("no source of this job is used by its cuts; there is nothing to credit")
+    channels = [s["outlet"].replace(" (YouTube)", "") for s in sources if s["kind"] == "trailer"]
+    parts = []
+    if channels:
+        parts.append("official trailers by " + ", ".join(dict.fromkeys(channels)) + " via YouTube")
+    if any(s["kind"] == "still" for s in sources):
+        parts.append("film stills from TMDB")
+    footage = ("Footage: " + " and ".join(parts) + ". Narration, captions and edit are ours; footage and artwork belong "
+               "to their studios and owners, shown for commentary.")
+    lines = [description, movie.follow_line(cfg), footage]
+    if any(s["kind"] == "still" for s in sources):
+        lines.append(movie_media.TMDB_NOTICE)
+    attribution = music.attribution_line(track)
+    if attribution:
+        lines.append(mask(attribution))
+
+    people = {"cast": [{"name": a} for a in actors]} if actors else {}
+    social = movie_hashtags.build(bucket, films, people, {}, actors)
+    tags = movie.branded([mask(str(t)) for t in job.get("tags") or []],
+                         [chan["channel_name"], chan["channel_handle"].lstrip("@")])
+    for extra in (*films, *actors, *FILLER_TAGS):
+        if len(tags) >= TAGS_MIN:
+            break
+        if extra.lower() not in {t.lower() for t in tags}:
+            tags.append(extra)
+    tags = tags[:TAGS_MAX]
+    hashtags = movie.branded([t for t in social["instagram"] if t != movie_hashtags.CHANNEL_TAG][:7],
+                             ["#" + chan["channel_name"].replace(" ", "")])[:8]
+    return {"title": title, "description": description, "description_lines": lines, "credit_line": credit,
+            "tags": tags, "hashtags": hashtags, "instagram_hashtags": social["instagram"],
+            "tiktok_hashtags": social["tiktok"], "bucket": bucket, "films": films, "actors": actors,
+            "sources": [{"outlet": s["outlet"], "url": s["link"], "kind": s["kind"]} for s in sources],
+            "music": ({"title": track.get("title"), "attribution": attribution} if track else None)}
+
+
+def render_upload_sheet(pack: dict, mp4_names: list[str]) -> str:
+    """The upload sheet text (description.txt): the export.py layout plus the Instagram and TikTok hashtag sections."""
+    from . import export
+    from .export import SHEET_RULE
+    body = "\n".join(pack["description_lines"])
+    full = "\n\n".join(x for x in (body, " ".join(pack["hashtags"]), pack["credit_line"]) if x)
+    tags = export.fit_tags(pack["tags"])
+    sheet = "\n".join([
+        "UPLOAD SHEET - copy each section into YouTube Studio / Reels / TikTok. Nothing was uploaded for you.", "",
+        SHEET_RULE, "TITLE", SHEET_RULE, pack["title"], "",
+        SHEET_RULE, export.DESCRIPTION_HEADER, SHEET_RULE, full, "",
+        SHEET_RULE, "HASHTAGS (YouTube; already inside the description)", SHEET_RULE, " ".join(pack["hashtags"]), "",
+        SHEET_RULE, f"TAGS (comma separated, {sum(len(t) for t in tags)} characters)", SHEET_RULE, ", ".join(tags), "",
+        SHEET_RULE, "INSTAGRAM HASHTAGS", SHEET_RULE, " ".join(pack["instagram_hashtags"]), "",
+        SHEET_RULE, "TIKTOK HASHTAGS", SHEET_RULE, " ".join(pack["tiktok_hashtags"]), "",
+        SHEET_RULE, "NOT FOR PASTING", SHEET_RULE,
+        *[f"Video file:  {n}  -> {EXPORT_NAMES.get(n, '')}" for n in mp4_names],
+        f"Bucket:      {pack['bucket']}", f"Films:       {', '.join(pack['films']) or '-'}", ""])
+    export.verify_sheet(sheet)                       # the description must end with the credit line
+    return sheet
+
+
+def write_metadata(cfg: Config, job_dir: Path, job: dict, plan: dict, track: dict | None) -> dict:
+    """description.txt (upload sheet) and upload_pack.json (the same fields, machine readable). Videos are not touched."""
+    pack = build_upload_pack(cfg, job, plan, track, job_dir / "assets")
+    names = [n for n in EXPORT_NAMES if (job_dir / n).is_file()] or list(EXPORT_NAMES)
+    (job_dir / "description.txt").write_text(render_upload_sheet(pack, names), encoding="utf-8")
+    full = "\n\n".join(x for x in ("\n".join(pack["description_lines"]), " ".join(pack["hashtags"]), pack["credit_line"]) if x)
+    out = {**{k: v for k, v in pack.items() if k != "description_lines"}, "description_full": full,
+           "files": {n: EXPORT_NAMES[n] for n in names}}
+    (job_dir / "upload_pack.json").write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return out
+
+
+def track_for(cfg: Config, plan: dict, slug: str) -> dict | None:
+    """The music track a job was rendered with: the one recorded in plan.json, else the one the render chose for this slug
+    (the choice is a hash of the slug over the track list, so it can be repeated)."""
+    tracks = music.ensure_music(cfg)
+    wanted = (plan.get("music") or {}).get("file")
+    if wanted:
+        for t in tracks:
+            if t.get("file") == wanted:
+                return t
+    return music.pick_track(tracks, slug)
+
+
+def backfill_metadata(cfg: Config, job_dir: Path) -> dict:
+    """Rewrite description.txt and upload_pack.json of a finished job from its job.json, plan.json and assets/.
+    No download, no render: the .mp4 files are never opened for writing."""
+    job_dir = job_dir.resolve()
+    job = load_job(job_dir)
+    try:
+        plan = json.loads((job_dir / "plan.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise JobError(f"{job['slug']}: no readable plan.json ({exc}); render this job first")
+    return write_metadata(cfg, job_dir, job, plan, track_for(cfg, plan, job["slug"]))
 
 
 # ------------------------------------------------------------------ one job
@@ -725,6 +883,7 @@ def run_job(cfg: Config, job_dir: Path) -> Result:
         cuts_mp4 = build_cuts(cfg, cuts, work / "cuts", [v for v in visuals if v.kind == "still"])
         (job_dir / "plan.json").write_text(json.dumps({
             "duration": total, "voice": voice, "words": words,
+            "music": ({"file": track.get("file"), "title": track.get("title")} if track else None),
             "cuts": [{"file": c.visual.path.name, "kind": c.visual.kind, "start": c.start, "motion": c.motion,
                       "seconds": round(c.frames / FPS, 3)} for c in cuts]}, indent=1), encoding="utf-8")
         res.notes["cuts"] = [round(c.frames / FPS, 2) for c in cuts]
@@ -735,7 +894,7 @@ def run_job(cfg: Config, job_dir: Path) -> Result:
             log.info("media-job: %s: encoding %s", slug, name)
             encode(cfg, cuts_mp4, mix, ass, total, job_dir / name)
             res.files[name] = job_dir / name
-        write_description(job, visuals, track, job_dir / "description.txt")
+        write_metadata(cfg, job_dir, job, json.loads((job_dir / "plan.json").read_text(encoding="utf-8")), track)
         res.ok = True
     except Exception as exc:
         log.exception("media-job: %s failed", slug)

@@ -43,7 +43,10 @@ def add_parsers(sub) -> None:
     check.add_argument("--latest", type=count_arg, default=3, help="how many of the last batch to check")
     check.add_argument("--frames", action="store_true", help="also save a contact sheet of each in data/movie_work/qa")
     job = sub.add_parser("media-job", help="render job folders (job.json + assets/) to reels_clean.mp4 and shorts_yt.mp4")
-    job.add_argument("--job-dir", action="append", required=True, help="a job folder, e.g. media_jobs/dune-1-2-recap (repeatable)")
+    job.add_argument("--job-dir", action="append", required=True,
+                     help="a job folder, e.g. media_jobs/dune-1-2-recap (repeatable); a folder of job folders runs them all")
+    job.add_argument("--metadata-only", action="store_true",
+                     help="rewrite description.txt and upload_pack.json of finished jobs; no download, no render")
     intel = sub.add_parser("competitors", help="movie mode: similar channels' patterns and scored film candidates")
     intel.add_argument("--refresh", action="store_true", help="read the channels again even if read today")
     intel.add_argument("--no-ai", action="store_true", help="signal scores only, no Claude call")
@@ -62,7 +65,22 @@ def run(cfg: Config, args, log: logging.Logger) -> int:
         if args.command == "media-job":
             from . import media_job
             bad = 0
-            for folder in args.job_dir:
+            folders = []
+            for given in args.job_dir:                      # a folder of job folders stands for each job inside it
+                path = expand_path(given)
+                inside = sorted(p for p in path.iterdir() if (p / "job.json").is_file()) if path.is_dir() else []
+                folders += [str(p) for p in inside] if inside and not (path / "job.json").is_file() else [given]
+            if args.metadata_only:
+                for folder in folders:
+                    try:
+                        pack = media_job.backfill_metadata(cfg, expand_path(folder))
+                        print(f"{Path(folder).name}: metadata written: {pack['title']!r}, {len(pack['tags'])} tags, "
+                              f"{len(pack['instagram_hashtags'])} IG / {len(pack['tiktok_hashtags'])} TikTok hashtags")
+                    except media_job.JobError as exc:
+                        print(f"{Path(folder).name}: FAILED: {exc}")
+                        bad += 1
+                return 1 if bad else 0
+            for folder in folders:
                 try:
                     res = media_job.check_result(cfg, media_job.run_job(cfg, expand_path(folder)))
                 except media_job.JobError as exc:
