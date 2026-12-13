@@ -84,7 +84,7 @@ def load_job(job_dir: Path) -> dict:
     return job
 
 
-CATEGORY_ALIASES = {"trailer_breakdown": "trailer_poster_breakdown"}
+CATEGORY_ALIASES = {"trailer_breakdown": "trailer_poster_breakdown", "casting_news": "announcements_roundup"}
 SOURCE_KINDS = ("trailer", "teaser", "tv_spot", "interview", "featurette", "clip", "press", "image")
 
 
@@ -567,7 +567,8 @@ class Cut:
     crop: str = "center"          # how the 9:16 window was placed: face | person | motion | center
 
 
-def plan_cuts(visuals: list[Visual], frames: list[int], seed: int, ledger: BatchLedger | None = None) -> list[Cut]:
+def plan_cuts(visuals: list[Visual], frames: list[int], seed: int, ledger: BatchLedger | None = None,
+              guard=None) -> list[Cut]:
     """Spread the cuts over the sources: trailers get sub-clips along their length, stills get a move each time they
     are used, and the order alternates between sources so the same picture never plays twice in a row."""
     n = len(frames)
@@ -580,8 +581,8 @@ def plan_cuts(visuals: list[Visual], frames: list[int], seed: int, ledger: Batch
     stills = [v for rank in zip_longest(*groups.values()) for v in rank if v is not None]
 
     def window(v: Visual) -> tuple[float, float]:
-        a = 5.0 if v.dur > 40 else 0.0                         # past the studio logos
-        b = v.dur - (6.0 if v.dur > 70 else 1.0)               # before the billing / end cards
+        a = 8.0 if v.dur > 40 else 0.5                         # past the studio logos / bumper
+        b = v.dur - (10.0 if v.dur > 70 else 3.0 if v.dur > 20 else 1.0)   # before the billing / end cards
         if v.label in ("interview", "featurette", "clip", "press"):
             a, b = (2.0 if v.dur > 20 else 0.0), v.dur - (2.0 if v.dur > 20 else 0.5)    # no logo card to skip, but a breath
         if v.span:                                             # the job's own limits, kept inside the file
@@ -629,6 +630,8 @@ def plan_cuts(visuals: list[Visual], frames: list[int], seed: int, ledger: Batch
             starts = [a + span * (j + 0.5) / k for j in range(k)]
             if ledger is not None and v.source:
                 starts = distinct_starts(starts, a, a + span, length, ledger, video_key(v.source))
+            if guard is not None:
+                starts = clean_starts(starts, a, a + span, length, v, guard)
             slots[id(v)] = [Cut(v, start=round(s, 2)) for s in starts]
         else:
             slots[id(v)] = [Cut(v) for j in range(k)]
@@ -649,6 +652,25 @@ def plan_cuts(visuals: list[Visual], frames: list[int], seed: int, ledger: Batch
             if cut.visual.kind == "video" and cut.visual.source:
                 ledger.use_range(video_key(cut.visual.source), cut.start, cut.start + cut.frames / FPS)
     return cuts
+
+
+def clean_starts(starts: list[float], lo: float, hi: float, length: float, v: Visual, guard) -> list[float]:
+    """Move any start whose window shows a logo / bumper / title card (guard(v, start, length) is False) to the nearest
+    window of [lo, hi] (1 s grid) that does not, keeping the windows of this video apart. When no clean window exists the
+    wanted start stays: a guard never fails a job."""
+    grid = [lo + i for i in range(int(max(hi - lo, 0)) + 1)] or [lo]
+    out: list[float] = []
+    for want in starts:
+        pick = want
+        if not guard(v, want, length):
+            for cand in sorted(grid, key=lambda t: abs(t - want)):
+                if all(abs(cand - o) >= length for o in out) and guard(v, cand, length):
+                    pick = cand
+                    break
+            else:
+                log.warning("media-job: no logo-free window found near %.1fs of %s; keeping it", want, v.path.name)
+        out.append(pick)
+    return out
 
 
 def distinct_starts(starts: list[float], lo: float, hi: float, length: float, ledger: BatchLedger, key: str) -> list[float]:
@@ -1456,7 +1478,13 @@ def run_job(cfg: Config, job_dir: Path, voice_mode: str = "auto", remote: bool =
         res.notes["voice"], res.notes["music"] = voice, (track or {}).get("title", "none")
 
         frames = plan_frames(total)
-        cuts = plan_cuts(visuals, frames, seed=sum(map(ord, slug)), ledger=ledger)
+        guard = None
+        from . import smart_crop
+        if smart_crop.bumper_guard_on(cfg):
+            def guard(v, start, length):                   # no studio logo, bumper or title card inside a cut
+                w, h = (int(n) for n in v.crop.split(":")[:2]) if v.crop else (v.width, v.height)
+                return smart_crop.window_is_clean(cfg, v.path, start, length, v.crop, w, h)
+        cuts = plan_cuts(visuals, frames, seed=sum(map(ord, slug)), ledger=ledger, guard=guard)
         log.info("media-job: %s: %d cuts of %.2f-%.2fs over %d source file(s)", slug, len(cuts), min(frames) / FPS,
                  max(frames) / FPS, len({id(c.visual) for c in cuts}))
         cuts_mp4 = build_cuts(cfg, cuts, work / "cuts", [v for v in visuals if v.kind == "still"])

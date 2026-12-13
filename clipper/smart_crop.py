@@ -374,3 +374,34 @@ def plan_still_crop(cfg, path: Path) -> CropPlan | None:
     except Exception as exc:
         log.info("media-job: smart crop skipped for %s (%s: %s)", Path(path).name, type(exc).__name__, str(exc)[:100])
         return None
+
+
+# ------------------------------------------------------------------ studio logos, bumpers and title cards
+def is_card(gray) -> bool:
+    """True for a frame that is a card rather than picture: pure black or white, one flat colour, or a mark / text on a
+    flat black background (a studio logo, a billing block, 'in theaters'). A dark film scene has texture in its shadows
+    (noise, gradients), a card's background is flat, and that is what separates them."""
+    import numpy as np
+    mean, std = float(gray.mean()), float(gray.std())
+    if mean < 14 or mean > 238 or std < 7:
+        return True
+    dark = gray[gray < 90]
+    bright = float((gray > 190).mean())
+    return (mean < 32 and float(np.median(gray)) < 14 and 0.003 <= bright <= 0.10
+            and dark.size > 0 and float(dark.std()) < 5.0)
+
+
+def bumper_guard_on(cfg) -> bool:
+    raw = os.environ.get("MEDIA_JOB_BUMPER_GUARD") or (cfg.raw.get("media_job", {}) if cfg is not None else {}).get("bumper_guard", True)
+    return str(raw).strip().lower() not in ("0", "off", "false", "no")
+
+
+def window_is_clean(cfg, path: Path, start: float, length: float, lb_crop: str | None, src_w: int, src_h: int) -> bool:
+    """True when fewer than two of four frames spread over [start, start + length] are cards (see is_card). A window that cannot be
+    read counts as clean: the guard only ever moves a cut, it never stops one."""
+    try:
+        frames, _ = _extract(cfg, path, start, length, lb_crop, src_w, src_h, 4 / max(length, 0.5), 4, 20.0)
+        return sum(is_card(f) for f in frames) < 2        # a single fade frame is normal; a card holds for a second or more
+    except Exception as exc:
+        log.info("media-job: bumper guard skipped for %s (%s)", Path(path).name, type(exc).__name__)
+        return True
