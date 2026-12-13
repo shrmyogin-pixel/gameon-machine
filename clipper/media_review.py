@@ -38,7 +38,7 @@ DEFAULT_PORT = 8766
 PAGE = Path(__file__).with_name("media_review_page.html")
 MAX_BODY = 64 * 1024
 CHUNK = 256 * 1024
-VIDEOS = media_job.EXPORT_NAMES                                   # reels_clean.mp4, shorts_yt.mp4
+VIDEOS = tuple(media_job.EXPORT_NAMES)                                   # reels_clean.mp4, shorts_yt.mp4
 STATUS_FILE = "status.json"
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
 # what Reject / Mark Uploaded delete; job.json, script.txt and status.json stay

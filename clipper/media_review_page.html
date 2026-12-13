@@ -215,8 +215,11 @@ function card(job) {
     } catch (e) { toast(e.message, true); buttons.forEach((b) => (b.disabled = false)); }
   }
 
-  const players = h("div", { class: "players" }, (job.video_labels || []).map((name) => {
-    const url = job.videos[name];
+  const labels = Array.isArray(job.video_labels) ? job.video_labels
+    : (job.video_labels && typeof job.video_labels === "object") ? Object.keys(job.video_labels)
+    : Object.keys(job.videos || {});
+  const players = h("div", { class: "players" }, labels.map((name) => {
+    const url = (job.videos || {})[name];
     const media = url ? h("video", { controls: true, preload: "metadata", src: url, playsinline: true })
                       : h("div", { class: "nomedia" }, job.files_deleted ? "deleted" : "no file");
     const label = name === "reels_clean.mp4" ? "Reels / TikTok (no Subscribe)" : "YouTube Shorts (Subscribe + bell)";
