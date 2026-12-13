@@ -1,0 +1,391 @@
+"""media-job: sentence splitting, cut planning, job.json and source handling, overlay placement, and the export
+checks. No network, no ffmpeg renders, no edge-tts."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from clipper import media_job
+from clipper.media_job import (CAPTION_Y, CUT_MAX, CUT_MIN, FPS, Cut, JobError, Visual, load_job, plan_cuts, plan_frames,
+                               split_sentences)
+
+
+def video(name="01_trailer.mp4", dur=150.0):
+    return Visual(Path(name), "video", dur)
+
+
+def still(name="03_backdrop_1.jpg"):
+    return Visual(Path(name), "still")
+
+
+class Sentences(unittest.TestCase):
+    def test_plain_sentences_split_on_end_marks(self):
+        self.assertEqual(split_sentences("One thing. Another thing! A third? Last"),
+                         ["One thing.", "Another thing!", "A third?", "Last"])
+
+    def test_an_unfinished_last_sentence_is_kept(self):
+        self.assertEqual(split_sentences("Done. And it all started the moment")[-1], "And it all started the moment")
+
+    def test_initialisms_and_titles_do_not_split_a_sentence(self):
+        text = "Kong wields the B.E.A.S.T. glove today. Robert Downey Jr. returns as Doom."
+        self.assertEqual(split_sentences(text),
+                         ["Kong wields the B.E.A.S.T. glove today.", "Robert Downey Jr. returns as Doom."])
+
+    def test_a_possessive_after_an_abbreviation_is_not_a_boundary(self):
+        text = "Robert Downey Jr.'s Doom arrives. Nobody is safe."
+        self.assertEqual(len(split_sentences(text)), 2)
+
+    def test_blank_input_gives_nothing(self):
+        self.assertEqual(split_sentences("   "), [])
+
+
+class CutPlan(unittest.TestCase):
+    def test_every_cut_is_between_2_5_and_3_5_seconds(self):
+        for seconds in (12.0, 20.0, 24.2, 26.3, 30.2, 41.7, 56.0):
+            frames = plan_frames(seconds)
+            self.assertEqual(sum(frames), round(seconds * FPS), seconds)
+            for f in frames:
+                self.assertTrue(CUT_MIN * FPS <= f <= CUT_MAX * FPS, (seconds, f))
+
+    def test_frames_are_shared_out_evenly(self):
+        frames = plan_frames(26.328)
+        self.assertLessEqual(max(frames) - min(frames), 1)
+
+    def test_plan_has_one_cut_per_frame_slot_for_every_mix_of_sources(self):
+        frames = plan_frames(26.3)
+        mixes = {
+            "trailers and stills": [video("01_a.mp4"), video("02_b.mp4"), *[still(f"03_backdrop_{i}.jpg") for i in range(6)]],
+            "stills only": [still(f"02_backdrop_{i}.jpg") for i in range(2)],
+            "one trailer only": [video()],
+            "one trailer and one still": [video(), still()],
+        }
+        for name, visuals in mixes.items():
+            cuts = plan_cuts(visuals, frames, seed=3)
+            self.assertEqual([c.frames for c in cuts], frames, name)
+
+    def test_trailers_carry_most_of_the_cuts(self):
+        visuals = [video("01_a.mp4"), video("02_b.mp4"), *[still(f"03_backdrop_{i}.jpg") for i in range(6)]]
+        cuts = plan_cuts(visuals, plan_frames(26.3), seed=1)
+        videos = sum(c.visual.kind == "video" for c in cuts)
+        self.assertGreater(videos, len(cuts) - videos)
+
+    def test_one_trailer_hands_half_the_cuts_to_stills(self):
+        visuals = [video(), *[still(f"02_backdrop_{i}.jpg") for i in range(8)]]
+        cuts = plan_cuts(visuals, plan_frames(28.7), seed=1)
+        stills = sum(c.visual.kind == "still" for c in cuts)
+        self.assertGreaterEqual(stills, len(cuts) // 2 - 1)
+
+    def test_the_same_source_never_plays_twice_in_a_row_when_there_are_several(self):
+        visuals = [video("01_a.mp4"), video("02_b.mp4"), *[still(f"03_backdrop_{i}.jpg") for i in range(6)]]
+        cuts = plan_cuts(visuals, plan_frames(26.3), seed=1)
+        tail = [c.visual.path.name for c in cuts]
+        for a, b in zip(tail, tail[1:6]):
+            self.assertNotEqual(a, b)
+
+    def test_stills_from_different_films_alternate(self):
+        visuals = [video(), *[still(f"02_backdrop_{i}.jpg") for i in range(1, 5)],
+                   *[still(f"03_backdrop_{i}.jpg") for i in range(1, 5)]]
+        cuts = plan_cuts(visuals, plan_frames(28.7), seed=1)
+        names = [c.visual.path.name[:2] for c in cuts if c.visual.kind == "still"]
+        self.assertIn("02", names)
+        self.assertIn("03", names)
+        self.assertAlmostEqual(names.count("02"), names.count("03"), delta=1)
+
+    def test_trailer_cuts_stay_inside_the_footage_and_away_from_the_logos(self):
+        v = video(dur=150.0)
+        cuts = [c for c in plan_cuts([v], plan_frames(28.0), seed=1) if c.visual.kind == "video"]
+        length = max(c.frames for c in cuts) / FPS
+        for c in cuts:
+            self.assertGreaterEqual(c.start, 5.0)                       # past the studio logos
+            self.assertLessEqual(c.start + length, v.dur - 6.0 + 0.01)  # before the end cards
+        self.assertEqual(len({c.start for c in cuts}), len(cuts))       # no two cuts from the same spot
+
+    def test_a_short_clip_is_used_from_its_start(self):
+        v = video(dur=12.0)
+        cuts = plan_cuts([v], plan_frames(9.0), seed=1)
+        self.assertTrue(all(c.start >= 0 for c in cuts))
+        self.assertTrue(all(c.start + c.frames / FPS <= v.dur for c in cuts))
+
+    def test_a_still_never_repeats_a_motion_in_a_row(self):
+        cuts = [c for c in plan_cuts([still()], plan_frames(12.0), seed=2)]
+        motions = [c.motion for c in cuts]
+        self.assertEqual(len(set(motions)), len(motions))
+
+    def test_no_footage_at_all_is_an_error(self):
+        with self.assertRaises(JobError):
+            plan_cuts([], plan_frames(20.0), seed=1)
+
+
+class JobFile(unittest.TestCase):
+    def folder(self, data, bom=True):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        text = json.dumps(data)
+        (Path(tmp.name) / "job.json").write_bytes((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
+        return Path(tmp.name)
+
+    def test_job_json_written_by_windows_powershell_with_a_bom_loads(self):
+        job = load_job(self.folder({"slug": "s", "badge": "B", "script": "One  two\nthree", "sources": ["u"]}))
+        self.assertEqual(job["script"], "One two three")
+        self.assertEqual(job["sources"], ["u"])
+
+    def test_missing_fields_are_named(self):
+        for missing in ("slug", "badge", "script"):
+            data = {"slug": "s", "badge": "B", "script": "x"}
+            data[missing] = " "
+            with self.assertRaisesRegex(JobError, missing):
+                load_job(self.folder(data))
+
+    def test_no_sources_is_allowed_when_assets_are_already_there(self):
+        self.assertEqual(load_job(self.folder({"slug": "s", "badge": "B", "script": "x"}))["sources"], [])
+
+    def test_unreadable_job_file_is_a_job_error(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(JobError):
+            load_job(Path(tmp))
+
+
+class Sources(unittest.TestCase):
+    def test_a_failing_source_is_skipped_and_the_others_still_run(self):
+        calls = []
+
+        def youtube(url, assets, number):
+            calls.append(("yt", number))
+            raise JobError("unavailable")
+
+        def tmdb(url, assets, number):
+            calls.append(("tmdb", number))
+            return 3
+
+        job = {"slug": "s", "sources": ["https://www.youtube.com/watch?v=x", "https://youtu.be/y",
+                                         "https://www.themoviedb.org/movie/1-a/images/backdrops",
+                                         "https://example.com/other"]}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(media_job, "_fetch_youtube", youtube), \
+                mock.patch.object(media_job, "_fetch_tmdb", tmdb):
+            media_job.gather_assets(job, Path(tmp) / "assets")
+        self.assertEqual(calls, [("yt", 1), ("yt", 2), ("tmdb", 3)])      # the unsupported host was skipped too
+
+    def test_a_source_that_already_has_files_is_not_fetched_again(self):
+        job = {"slug": "s", "sources": ["https://www.youtube.com/watch?v=x"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp) / "assets"
+            assets.mkdir()
+            (assets / "01_trailer.mp4").write_bytes(b"x" * 30_000)
+            with mock.patch.object(media_job, "_fetch_youtube") as fetch:
+                media_job.gather_assets(job, assets)
+            fetch.assert_not_called()
+
+    def test_a_leftover_part_file_does_not_count_as_a_download(self):
+        job = {"slug": "s", "sources": ["https://www.youtube.com/watch?v=x"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp) / "assets"
+            assets.mkdir()
+            (assets / "01_trailer.mp4.part").write_bytes(b"x" * 30_000)
+            with mock.patch.object(media_job, "_fetch_youtube") as fetch:
+                media_job.gather_assets(job, assets)
+            fetch.assert_called_once()
+
+    def backdrops(self, url, rows, key="set"):
+        from clipper import movie_media
+        with mock.patch.object(media_job, "get_env_key", return_value=key), \
+                mock.patch.object(movie_media, "_tmdb", return_value={"backdrops": rows}):
+            return media_job._tmdb_backdrops(url)
+
+    def rows(self, n):
+        # vote order is the reverse of the file order, so a wrong sort shows up
+        return [{"file_path": f"/f{i}.jpg", "width": 3000 if i % 2 == 0 else 1280, "vote_average": float(i)}
+                for i in range(n)]
+
+    def test_default_takes_the_top_voted_full_size_backdrops(self):
+        links = self.backdrops("https://www.themoviedb.org/movie/9738-x/images/backdrops", self.rows(30))
+        self.assertTrue(links[0].endswith("/f28.jpg"))                # highest vote with width >= 1920
+        self.assertLessEqual(len(links), 8)
+        self.assertTrue(all(int(link.rsplit("/f", 1)[1][:-4]) % 2 == 0 for link in links))
+
+    def test_pick_takes_exactly_those_positions_of_the_vote_sorted_list_in_order(self):
+        links = self.backdrops("https://www.themoviedb.org/movie/9738-x/images/backdrops#pick=2,0,5", self.rows(10))
+        self.assertEqual([link.rsplit("/", 1)[1] for link in links], ["f7.jpg", "f9.jpg", "f4.jpg"])
+
+    def test_pick_ignores_positions_past_the_end(self):
+        links = self.backdrops("https://www.themoviedb.org/movie/1-x/images/backdrops#pick=1,99", self.rows(4))
+        self.assertEqual(len(links), 1)
+
+    def test_a_url_without_a_film_id_has_no_backdrops(self):
+        self.assertEqual(media_job._tmdb_backdrops("https://www.themoviedb.org/person/5"), [])
+
+
+class Overlays(unittest.TestCase):
+    words = [[0.0, 0.3, "He"], [0.3, 0.7, "drank"], [0.7, 1.2, "poison"], [1.3, 1.8, "Now"], [1.8, 2.4, "this."]]
+    cfg = SimpleNamespace(raw={"movie": {"channel_handle": "@Handle"}})
+
+    def build(self, subscribe, total=30.0):
+        return media_job.build_ass(self.cfg, "Trailer Breakdown", self.words, total, subscribe)
+
+    def test_captions_are_centred_at_58_percent_of_the_height(self):
+        self.assertEqual(CAPTION_Y, round(1920 * 0.58))
+        self.assertIn(f"\\pos(540,{CAPTION_Y})", self.build(False))
+
+    def test_the_badge_is_uppercase_and_below_the_status_bar(self):
+        ass = self.build(False)
+        self.assertIn("TRAILER BREAKDOWN", ass)
+        self.assertIn(f"\\an8\\pos(540,{media_job.BADGE_Y})", ass)
+        self.assertGreaterEqual(media_job.BADGE_Y, 150)
+
+    def test_the_clean_version_has_no_subscribe_pill_and_no_source_line(self):
+        ass = self.build(False)
+        for text in ("SUBSCRIBE", "@Handle", "Source", "SOURCE"):
+            self.assertNotIn(text, ass)
+        self.assertNotIn("Cta,", ass.split("[Events]")[1])
+
+    def test_the_youtube_version_adds_the_pill_in_the_last_three_seconds(self):
+        ass = self.build(True, total=30.0)
+        self.assertIn("SUBSCRIBE", ass)
+        self.assertIn("@Handle", ass)
+        self.assertIn("Dialogue: 4,0:00:27.00", ass)                      # the pill pops in at total - 3 s
+        self.assertNotIn("FOLLOW", ass)
+
+    def test_the_pill_sits_below_the_captions(self):
+        pill_top = media_job.CTA_PILL_Y - movie_cta_pill_h() // 2
+        caption_bottom = CAPTION_Y + 100 * 1.25 * 1.1                      # a two-line caption at the Impact size
+        self.assertGreater(pill_top, caption_bottom)
+        self.assertLess(media_job.CTA_HANDLE_Y, 1450)                      # still inside the Shorts safe zone
+
+    def test_a_profane_word_is_masked_in_the_captions(self):
+        words = [[0.0, 0.4, "shit"], [0.4, 0.8, "happens"]]
+        ass = media_job.build_ass(self.cfg, "B", words, 5.0, False)
+        self.assertNotIn("SHIT", ass)
+
+    def test_the_caption_style_uses_the_movie_fonts(self):
+        self.assertIn("Style: Cap,Impact", self.build(False))
+
+    def test_default_cta_position_is_unchanged_for_the_movie_flow(self):
+        from clipper import movie_cta
+        default = "\n".join(movie_cta.events(33.4, 36.3, "@H", "Arial"))
+        self.assertIn("FOLLOW + SUBSCRIBE", default)
+        self.assertIn(f"{movie_cta.PILL_Y}", default)
+
+
+def movie_cta_pill_h():
+    from clipper import movie_cta
+    return movie_cta.PILL_H
+
+
+class ExportChecks(unittest.TestCase):
+    """verify(): a file is only valid when streams, size, pixel format, length, tags and sound all hold up."""
+
+    def good(self, **over):
+        info = {"streams": [
+            {"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p", "width": 1080, "height": 1920,
+             "sample_aspect_ratio": "1:1"},
+            {"codec_type": "audio", "codec_name": "aac"}],
+            "format": {"duration": "26.3", "tags": {"major_brand": "isom"}}}
+        for key, value in over.items():
+            if key == "video":
+                info["streams"][0].update(value)
+            elif key == "audio":
+                info["streams"][1].update(value)
+            elif key == "format":
+                info["format"].update(value)
+            elif key == "drop":
+                info["streams"] = [s for s in info["streams"] if s["codec_type"] != value]
+        return info
+
+    def check(self, info, first_max="-3.0", mean="-20.0"):
+        def ffmpeg(cfg, args, timeout=0):
+            if "0.15" in args:
+                return 0, f"max_volume: {first_max} dB"
+            return 0, f"mean_volume: {mean} dB"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.mp4"
+            path.write_bytes(b"0" * 200_000)
+            with mock.patch.object(media_job, "probe", return_value=info), \
+                    mock.patch.object(media_job, "_ffmpeg_out", ffmpeg):
+                return media_job.verify(None, path)
+
+    def test_a_good_file_has_no_problems(self):
+        self.assertEqual(self.check(self.good()), [])
+
+    def test_a_missing_or_tiny_file_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(media_job.verify(None, Path(tmp) / "none.mp4"))
+            tiny = Path(tmp) / "tiny.mp4"
+            tiny.write_bytes(b"0" * 10)
+            self.assertTrue(media_job.verify(None, tiny))
+
+    def test_full_range_yuvj420p_is_rejected(self):
+        self.assertTrue(any("yuvj420p" in p for p in self.check(self.good(video={"pix_fmt": "yuvj420p"}))))
+
+    def test_wrong_size_codec_or_sar_is_rejected(self):
+        self.assertTrue(self.check(self.good(video={"width": 1920, "height": 1080})))
+        self.assertTrue(self.check(self.good(video={"codec_name": "hevc"})))
+        self.assertTrue(self.check(self.good(video={"sample_aspect_ratio": "4:3"})))
+
+    def test_missing_audio_or_a_wrong_audio_codec_is_rejected(self):
+        self.assertIn("no audio stream", self.check(self.good(drop="audio")))
+        self.assertTrue(self.check(self.good(audio={"codec_name": "mp3"})))
+
+    def test_missing_video_is_rejected(self):
+        self.assertIn("no video stream", self.check(self.good(drop="video")))
+
+    def test_a_wrong_length_is_rejected(self):
+        self.assertTrue(self.check(self.good(format={"duration": "58.4"})))
+        self.assertTrue(self.check(self.good(format={"duration": "2.0"})))
+
+    def test_leftover_metadata_is_rejected_but_container_brands_are_not(self):
+        self.assertTrue(self.check(self.good(format={"tags": {"encoder": "Lavf", "title": "x"}})))
+        self.assertEqual(self.check(self.good(format={"tags": {"major_brand": "isom", "minor_version": "512"}})), [])
+
+    def test_a_silent_start_or_a_silent_file_is_rejected(self):
+        self.assertTrue(any("first 0.15" in p for p in self.check(self.good(), first_max="-60.0")))
+        self.assertTrue(any("silent" in p for p in self.check(self.good(), mean="-80.0")))
+
+
+class JobResult(unittest.TestCase):
+    def test_cuts_outside_the_cadence_fail_the_result(self):
+        res = media_job.Result("s", True, {"reels_clean.mp4": "a", "shorts_yt.mp4": "b"}, [], {"cuts": [3.0, 4.2]})
+        with mock.patch.object(media_job, "verify", return_value=[]):
+            res = media_job.check_result(None, res)
+        self.assertFalse(res.ok)
+        self.assertTrue(any("outside" in p for p in res.problems))
+
+    def test_both_exports_are_required(self):
+        res = media_job.Result("s", True, {"reels_clean.mp4": "a"}, [], {"cuts": [3.0]})
+        with mock.patch.object(media_job, "verify", return_value=[]):
+            res = media_job.check_result(None, res)
+        self.assertFalse(res.ok)
+        self.assertTrue(any("shorts_yt.mp4 was not made" in p for p in res.problems))
+
+    def test_a_clean_result_stays_ok(self):
+        res = media_job.Result("s", True, {"reels_clean.mp4": "a", "shorts_yt.mp4": "b"}, [], {"cuts": [2.9, 3.0, 3.1]})
+        with mock.patch.object(media_job, "verify", return_value=[]):
+            self.assertTrue(media_job.check_result(None, res).ok)
+
+
+class Credits(unittest.TestCase):
+    def test_description_has_the_credit_line_the_music_and_the_tmdb_notice(self):
+        job = {"slug": "dune-1-2-recap", "badge": "TRAILER BREAKDOWN",
+               "sources": ["https://www.youtube.com/watch?v=abc", "https://www.themoviedb.org/movie/1-x/images/backdrops"]}
+        visuals = [Visual(Path("01_trailer.mp4"), "video", 90.0, None, "Some Channel | A Trailer | https://y/abc")]
+        track = {"title": "T", "attribution": "Music: T by Kevin MacLeod, CC BY 4.0"}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "description.txt"
+            media_job.write_description(job, visuals, track, out)
+            text = out.read_text(encoding="utf-8")
+        self.assertIn("Sources & Credits:", text)
+        self.assertIn("Some Channel (YouTube): https://www.youtube.com/watch?v=abc", text)
+        self.assertIn("TMDB: https://www.themoviedb.org/movie/1-x/images/backdrops", text)
+        self.assertIn("not endorsed or certified by TMDB", text)
+        self.assertIn("Kevin MacLeod", text)
+
+    def test_a_track_without_an_attribution_adds_no_music_line(self):
+        job = {"slug": "s", "badge": "B", "sources": ["https://www.youtube.com/watch?v=abc"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "d.txt"
+            media_job.write_description(job, [], {"title": "synth", "attribution": None}, out)
+            self.assertNotIn("Music", out.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

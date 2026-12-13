@@ -57,7 +57,7 @@ STILL_MIN_WIDTH = 1280
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-ABBREV = re.compile(r"(?:\b(?:[A-Za-z]\.){2,}|\b(?:Jr|Sr|Mr|Mrs|Ms|Dr|vs|St|No))\.$")
+ABBREV = re.compile(r"(?:\b(?:[A-Za-z]\.){2,}$|\b(?:Jr|Sr|Mr|Mrs|Ms|Dr|vs|St|No)\.$)")
 
 
 class JobError(Exception):
