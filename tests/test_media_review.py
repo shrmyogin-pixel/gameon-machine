@@ -133,3 +133,19 @@ class VoicePlan(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Order(unittest.TestCase):
+    def test_newest_job_comes_first(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, mid, new = (make_job(root, s) for s in ("aaa-old", "mmm-mid", "zzz-new"))
+            for folder, age in ((old, 1000), (mid, 2000), (new, 3000)):
+                for f in folder.rglob("*"):
+                    if f.is_file():
+                        os.utime(f, (1_700_000_000 + age, 1_700_000_000 + age))
+            order = [p.name for p in media_review.newest_first(media_review.job_dirs(root))]
+            self.assertEqual(order, ["zzz-new", "mmm-mid", "aaa-old"])
+            os.utime(old / "reels_clean.mp4", (1_800_000_000, 1_800_000_000))       # re-rendered just now
+            self.assertEqual(media_review.newest_first(media_review.job_dirs(root))[0].name, "aaa-old")

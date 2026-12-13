@@ -56,6 +56,25 @@ def job_dirs(root: Path) -> list[Path]:
         return []
 
 
+ACTIVITY_FILES = (*VIDEOS, "plan.json", "upload_pack.json", "status.json", "job.json")
+
+
+def last_activity(folder: Path) -> float:
+    """When a job was last rendered, edited or decided (newest mtime of its videos / metadata / status / job.json)."""
+    best = 0.0
+    for name in ACTIVITY_FILES:
+        try:
+            best = max(best, (folder / name).stat().st_mtime)
+        except OSError:
+            pass
+    return best
+
+
+def newest_first(folders: list[Path]) -> list[Path]:
+    """The review order: the most recently worked-on job first, ties by name."""
+    return sorted(sorted(folders, key=lambda p: p.name), key=last_activity, reverse=True)
+
+
 def find_job(root: Path, slug: str) -> Path | None:
     """The job folder a slug from the browser names, or None. Only a real job folder directly inside the root counts."""
     if not SLUG.fullmatch(slug or ""):
@@ -243,7 +262,7 @@ class Handler(BaseHTTPRequestHandler):
     def _list(self, q: dict) -> None:
         want = (q.get("status") or ["active"])[0].strip() or "active"
         jobs = []
-        for folder in job_dirs(self.root):
+        for folder in newest_first(job_dirs(self.root)):
             view = job_view(folder)
             if want == "all" or view["status"] == want or (want == "active" and view["status"] in ACTIVE):
                 jobs.append(view)
