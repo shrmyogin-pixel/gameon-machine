@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 assets/music/*.mp3
 voices/
+
+# media-job working folders: downloaded trailers/stills and the rendered videos
+media_jobs/
