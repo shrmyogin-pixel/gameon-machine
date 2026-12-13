@@ -363,28 +363,166 @@ class JobResult(unittest.TestCase):
             self.assertTrue(media_job.check_result(None, res).ok)
 
 
-class Credits(unittest.TestCase):
-    def test_description_has_the_credit_line_the_music_and_the_tmdb_notice(self):
-        job = {"slug": "dune-1-2-recap", "badge": "TRAILER BREAKDOWN",
-               "sources": ["https://www.youtube.com/watch?v=abc", "https://www.themoviedb.org/movie/1-x/images/backdrops"]}
-        visuals = [Visual(Path("01_trailer.mp4"), "video", 90.0, None, "Some Channel | A Trailer | https://y/abc")]
-        track = {"title": "T", "attribution": "Music: T by Kevin MacLeod, CC BY 4.0"}
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "description.txt"
-            media_job.write_description(job, visuals, track, out)
-            text = out.read_text(encoding="utf-8")
-        self.assertIn("Sources & Credits:", text)
-        self.assertIn("Some Channel (YouTube): https://www.youtube.com/watch?v=abc", text)
-        self.assertIn("TMDB: https://www.themoviedb.org/movie/1-x/images/backdrops", text)
-        self.assertIn("not endorsed or certified by TMDB", text)
-        self.assertIn("Kevin MacLeod", text)
+class Metadata(unittest.TestCase):
+    """Title, description, tags and hashtags in the review format; the description ends with the credit line."""
+    cfg = SimpleNamespace(raw={})
+    track = {"title": "T", "file": "t.mp3", "attribution": "Music: T by Kevin MacLeod, CC BY 4.0"}
 
-    def test_a_track_without_an_attribution_adds_no_music_line(self):
-        job = {"slug": "s", "badge": "B", "sources": ["https://www.youtube.com/watch?v=abc"]}
+    def job(self, **over):
+        job = {"slug": "dune-1-2-recap", "badge": "TRAILER BREAKDOWN", "script": "He drank poison. Then he rose. And so on.",
+               "sources": ["https://www.youtube.com/watch?v=abc&t=20s",
+                           "https://www.themoviedb.org/movie/1-x/images/backdrops#pick=1,2",
+                           "https://www.youtube.com/watch?v=unused"]}
+        job.update(over)
+        return job
+
+    def plan(self):
+        return {"cuts": [{"file": "01_trailer.mp4"}, {"file": "02_backdrop_1.jpg"}, {"file": "01_trailer.mp4"}]}
+
+    def assets(self, tmp):
+        assets = Path(tmp) / "assets"
+        assets.mkdir()
+        (assets / "01_trailer.credit.txt").write_text("Some Channel | A Trailer | https://y/abc", encoding="utf-8")
+        return assets
+
+    def pack(self, job=None, track="default"):
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "d.txt"
-            media_job.write_description(job, [], {"title": "synth", "attribution": None}, out)
-            self.assertNotIn("Music", out.read_text(encoding="utf-8"))
+            return media_job.build_upload_pack(self.cfg, job or self.job(), self.plan(),
+                                               self.track if track == "default" else track, self.assets(tmp))
+
+    def test_links_are_cleaned_for_the_credit_line(self):
+        c = media_job.clean_source_link
+        self.assertEqual(c("https://www.youtube.com/watch?v=abc&t=20s"), "https://www.youtube.com/watch?v=abc")
+        self.assertEqual(c("https://youtu.be/abc?t=5"), "https://www.youtube.com/watch?v=abc")
+        self.assertEqual(c("https://www.themoviedb.org/movie/9738-fantastic-four/images/backdrops#pick=16,18"),
+                         "https://www.themoviedb.org/movie/9738-fantastic-four")
+
+    def test_only_sources_the_cuts_use_are_credited(self):
+        pack = self.pack()
+        self.assertEqual([s["url"] for s in pack["sources"]],
+                         ["https://www.youtube.com/watch?v=abc", "https://www.themoviedb.org/movie/1-x"])
+        self.assertNotIn("unused", pack["credit_line"])
+
+    def test_the_credit_line_names_the_channel_and_link_in_the_pipelines_format(self):
+        self.assertEqual(self.pack()["credit_line"],
+                         "Sources & Credits: Some Channel (YouTube), https://www.youtube.com/watch?v=abc; "
+                         "TMDB, https://www.themoviedb.org/movie/1-x")
+
+    def test_the_description_has_the_channel_line_footage_attribution_tmdb_notice_and_music(self):
+        lines = self.pack(self.job(description="One line."))["description_body"].splitlines()
+        self.assertEqual(lines[0], "One line.")
+        self.assertTrue(lines[1].startswith("Follow and subscribe to CinemaSpark (@CinemaSparkTV)"))
+        self.assertIn("official trailers by Some Channel via YouTube", lines[2])
+        self.assertIn("film stills from TMDB", lines[2])
+        self.assertIn("not endorsed or certified by TMDB", lines[3])
+        self.assertEqual(lines[4], self.track["attribution"])
+
+    def test_no_tmdb_notice_when_no_tmdb_still_is_used(self):
+        job, plan = self.job(), {"cuts": [{"file": "01_trailer.mp4"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = media_job.build_upload_pack(self.cfg, job, plan, None, self.assets(tmp))
+        self.assertFalse(any("TMDB" in line for line in pack["description_body"].splitlines()))
+        self.assertIsNone(pack["music"])
+
+    def test_title_and_description_follow_the_review_limits(self):
+        pack = self.pack(self.job(description="x " * 80))
+        self.assertLessEqual(len(pack["description"]), 90)
+        for title in ("short", "t" * 61):
+            with self.assertRaises(JobError):
+                self.pack(self.job(title=title))
+
+    def test_a_missing_title_and_description_are_taken_from_the_script(self):
+        pack = self.pack()
+        self.assertEqual(pack["title"], "He drank poison")
+        self.assertEqual(pack["description"], "Then he rose.")
+
+    def test_tags_start_with_the_channels_and_stay_within_8_to_15(self):
+        tags = self.pack(self.job(tags=["a one", "b two"]))["tags"]
+        self.assertEqual(tags[:2], ["CinemaSpark", "CinemaSparkTV"])
+        self.assertTrue(8 <= len(tags) <= 15)
+        many = self.pack(self.job(tags=[f"tag {i}" for i in range(30)]))["tags"]
+        self.assertEqual(len(many), 15)
+
+    def test_social_hashtags_use_the_film_the_bucket_and_end_with_the_channel_tag(self):
+        pack = self.pack(self.job(films=["Dune: Part Two"], bucket="trailer_poster_breakdown", actors=["Timothee Chalamet"]))
+        for key in ("instagram_hashtags", "tiktok_hashtags"):
+            tags = pack[key]
+            self.assertTrue(4 <= len(tags) <= 5, tags)
+            self.assertEqual(tags[-1], "#CinemaSpark")
+            self.assertIn("#DunePartTwo", tags)
+            self.assertFalse({"#fyp", "#viral", "#shorts"} & {t.lower() for t in tags})
+        self.assertEqual(pack["hashtags"][0], "#CinemaSpark")
+        self.assertLessEqual(len(pack["hashtags"]), 8)
+
+    def test_the_bucket_comes_from_the_badge_unless_the_job_names_one(self):
+        self.assertEqual(self.pack()["bucket"], "trailer_poster_breakdown")
+        self.assertEqual(self.pack(self.job(badge="MARVEL THEORY"))["bucket"], "fan_theories")
+        self.assertEqual(self.pack(self.job(bucket="hype_watch"))["bucket"], "hype_watch")
+        self.assertEqual(self.pack(self.job(badge="SOMETHING NEW"))["bucket"], "talk_of_town")
+
+    def test_a_job_whose_cuts_use_no_listed_source_cannot_be_documented(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(JobError):
+            media_job.build_upload_pack(self.cfg, self.job(), {"cuts": []}, None, self.assets(tmp))
+
+    def test_the_sheet_has_every_section_and_ends_its_description_with_the_credit(self):
+        from clipper import export
+        pack = self.pack(self.job(films=["Dune: Part Two"]))
+        sheet = media_job.render_upload_sheet(pack, ["reels_clean.mp4", "shorts_yt.mp4"])
+        for header in ("TITLE", "DESCRIPTION (paste as is", "HASHTAGS (YouTube", "TAGS (comma separated",
+                       "INSTAGRAM HASHTAGS", "TIKTOK HASHTAGS"):
+            self.assertIn(header, sheet)
+        self.assertEqual(export.check_credit(export.sheet_description(sheet)), pack["credit_line"])
+        self.assertIn(" ".join(pack["instagram_hashtags"]), sheet)
+        self.assertIn(" ".join(pack["tiktok_hashtags"]), sheet)
+
+    def folder(self, tmp, **job_over):
+        folder = Path(tmp) / "job"
+        (folder / "assets").mkdir(parents=True)
+        self.assets_in(folder)
+        job = self.job(**job_over)
+        (folder / "job.json").write_text(json.dumps(job), encoding="utf-8")
+        (folder / "plan.json").write_text(json.dumps(self.plan()), encoding="utf-8")
+        for name in ("reels_clean.mp4", "shorts_yt.mp4"):
+            (folder / name).write_bytes(b"video-" + name.encode())
+        return folder
+
+    def assets_in(self, folder):
+        (folder / "assets" / "01_trailer.credit.txt").write_text("Some Channel | A Trailer | u", encoding="utf-8")
+
+    def test_the_backfill_writes_both_files_and_never_touches_the_videos(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(media_job.music, "ensure_music", return_value=[
+                {**self.track, "path": Path("t.mp3")}]):
+            folder = self.folder(tmp)
+            before = {n: (folder / n).read_bytes() for n in ("reels_clean.mp4", "shorts_yt.mp4")}
+            stamps = {n: (folder / n).stat().st_mtime_ns for n in before}
+            with mock.patch.object(media_job, "_ffmpeg") as ff, mock.patch.object(media_job, "_ffmpeg_out") as out, \
+                    mock.patch.object(media_job, "run") as dl:
+                media_job.backfill_metadata(self.cfg, folder)
+            for fake in (ff, out, dl):
+                fake.assert_not_called()                                       # no render, no download
+            self.assertEqual({n: (folder / n).read_bytes() for n in before}, before)
+            self.assertEqual({n: (folder / n).stat().st_mtime_ns for n in before}, stamps)
+            pack = json.loads((folder / "upload_pack.json").read_text(encoding="utf-8"))
+            sheet = (folder / "description.txt").read_text(encoding="utf-8")
+        self.assertEqual(pack["description_full"].splitlines()[-1], pack["credit_line"])
+        self.assertIn("Kevin MacLeod", pack["description_full"])
+        self.assertIn("INSTAGRAM HASHTAGS", sheet)
+        self.assertEqual(set(pack["files"]), {"reels_clean.mp4", "shorts_yt.mp4"})
+
+    def test_the_backfill_reuses_the_music_track_recorded_in_the_plan(self):
+        other = {"title": "Other", "file": "o.mp3", "attribution": "Music: Other"}
+        tracks = [{**self.track, "path": Path("t.mp3")}, {**other, "path": Path("o.mp3")}]
+        with mock.patch.object(media_job.music, "ensure_music", return_value=tracks):
+            self.assertEqual(media_job.track_for(self.cfg, {"music": {"file": "o.mp3"}}, "slug")["file"], "o.mp3")
+            picked = media_job.track_for(self.cfg, {}, "slug")                   # no record: the slug's own choice
+            self.assertEqual(picked["file"], media_job.music.pick_track(tracks, "slug")["file"])
+
+    def test_the_backfill_of_an_unrendered_job_says_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "job.json").write_text(json.dumps(self.job()), encoding="utf-8")
+            with self.assertRaisesRegex(JobError, "plan.json"):
+                media_job.backfill_metadata(self.cfg, folder)
 
 
 if __name__ == "__main__":

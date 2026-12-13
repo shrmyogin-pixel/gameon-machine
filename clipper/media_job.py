@@ -18,6 +18,7 @@ Source audio is never used (CLAUDE.md rule 1); the Short is commentary over refr
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -34,7 +35,8 @@ from itertools import zip_longest
 from pathlib import Path
 
 from . import movie_cta, music
-from .config import Config, get_env_key
+from .config import Config, expand_path, get_env_key
+from .db import CREDIT_PREFIX
 from .profanity import mask
 from .proc import run
 from .render import (ENCODER_ARGS, FONT_DIRS, H, W, RenderError, _ass_text, _ass_time, _ffmpeg, _ffmpeg_out, _fp,
@@ -410,17 +412,68 @@ SILENCE_CHAIN = (f"silenceremove=start_periods=1:start_threshold={SILENCE_DB}dB:
                  f"silenceremove=start_periods=1:start_threshold={SILENCE_DB}dB:start_silence=0:detection=peak,areverse")
 
 
-def build_voice(cfg: Config, script: str, work: Path) -> tuple[Path, list[list], float, str]:
-    """-> (voice wav, word timings [[start, end, word]], seconds, voice name). Speech starts at 0.00 s."""
+CLONED = "cloned voice"
+
+
+def voice_plan(cfg: Config, mode: str = "auto") -> tuple[str, str]:
+    """-> ('clone' | 'edge', detail). 'auto' clones the channel owner's voice (voices/my_voice.wav, [movie]
+    voice_clone_command, made on the RunPod worker) when that is set up, else edge-tts; 'clone' insists; 'edge' never clones."""
+    if mode == "edge":
+        return "edge", "edge-tts was asked for"
+    from . import movie
+    ref = expand_path(str(movie.settings(cfg)["voice_ref"]))
+    plan, why = movie.voice_plan(cfg, ref)
+    if plan == "clone":
+        return "clone", str(ref)
+    if mode == "clone":
+        raise JobError(f"voice cloning is not available: {why}")
+    return "edge", why
+
+
+def clone_sentence(cfg: Config, text: str, mp3: Path, ref: Path, work: Path, i: int) -> list:
+    """One sentence in the cloned voice (made on the Pod worker) -> mp3, and its word timings on the take's own clock."""
+    from . import movie
+    from .news import get_words
+    from .worker import probe_duration
+    txt, wav = work / f"s{i:02d}.txt", work / f"s{i:02d}_clone.wav"
+    txt.write_text(text + "\n", encoding="utf-8")
+    movie.clone_voice(cfg, txt, ref, wav)                       # raises MovieError when no worker answers
+    _ffmpeg(cfg, ["-i", wav, "-vn", "-c:a", "libmp3lame", "-q:a", "2", mp3], timeout=120)
+    words, _how = get_words(cfg, mp3, text, probe_duration(cfg, mp3))
+    return [(float(w[0]), float(w[1]), str(w[2])) for w in words]
+
+
+def build_voice(cfg: Config, script: str, work: Path, mode: str = "auto") -> tuple[Path, list[list], float, str]:
+    """-> (voice wav, word timings [[start, end, word]], seconds, voice name). Speech starts at 0.00 s.
+
+    The whole Short is in ONE voice: the cloned voice when it is planned, and if any sentence of it fails the whole
+    Short is voiced again with edge-tts (unless mode == 'clone', which fails instead)."""
+    plan, detail = voice_plan(cfg, mode)
+    if plan == "clone":
+        try:
+            return _build_voice(cfg, script, work, Path(detail))
+        except Exception as exc:
+            if mode == "clone":
+                raise
+            log.warning("media-job: the cloned voice failed (%s); voicing the whole Short with edge-tts", str(exc)[:200])
+    else:
+        log.info("media-job: voice: edge-tts (%s)", detail)
+    return _build_voice(cfg, script, work, None)
+
+
+def _build_voice(cfg: Config, script: str, work: Path, ref: Path | None) -> tuple[Path, list[list], float, str]:
     import numpy as np
     work.mkdir(parents=True, exist_ok=True)
     sentences = split_sentences(script)
-    voice = str(cfg.news["voice"])
+    voice = CLONED if ref else str(cfg.news["voice"])
     pieces, words, t = [], [], 0.0
     gap = np.zeros(round(GAP * 48000), np.int16)
     for i, text in enumerate(sentences, 1):
         mp3, raw, trimmed = work / f"s{i:02d}.mp3", work / f"s{i:02d}_raw.wav", work / f"s{i:02d}.wav"
-        voice, bounds = speak(cfg, text, mp3, voice)
+        if ref:
+            bounds = clone_sentence(cfg, text, mp3, ref, work, i)
+        else:
+            voice, bounds = speak(cfg, text, mp3, voice)
         _ffmpeg(cfg, ["-i", mp3, "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", raw], timeout=120)
         _ffmpeg(cfg, ["-i", raw, "-af", SILENCE_CHAIN, "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", trimmed], timeout=120)
         data, rate = _read_wav(trimmed)
@@ -581,26 +634,88 @@ def build_ass(cfg: Config, badge: str, words: list, total: float, subscribe: boo
 
 
 # ------------------------------------------------------------------ 4. export
-def encode(cfg: Config, cuts_mp4: Path, audio: Path, ass: Path, total: float, out: Path) -> None:
-    vf = f"ass=filename='{_fp(ass)}':fontsdir='{_fp(Path(FONT_DIRS))}',setsar=1,format=yuv420p"
+def export_args(cuts_mp4: Path, audio: Path, ass: Path, total: float, name: str) -> list:
+    """The ffmpeg arguments of one export without its output file. One filter graph, so the same command can run on this
+    PC or on the Pod worker (which only accepts a muted picture input, scale=1080:1920, captions.ass and h264_nvenc)."""
+    graph = (f"[0:v]scale={W}:{H}:flags=lanczos,ass=filename='{_fp(ass)}':fontsdir='{_fp(Path(FONT_DIRS))}',"
+             "setsar=1,format=yuv420p[v]")
+    return ["-an", "-i", cuts_mp4, "-i", audio, "-filter_complex", graph, "-map", "[v]", "-map", "1:a:0",
+            "-c:v", name, *ENCODER_ARGS[name], "-pix_fmt", "yuv420p", "-r", str(FPS), "-g", "60",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", f"{total:.3f}",
+            "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact",
+            "-flags:a", "+bitexact", "-movflags", "+faststart", "-f", "mp4"]
+
+
+def encode(cfg: Config, cuts_mp4: Path, audio: Path, ass: Path, total: float, out: Path, remote: bool = False) -> str:
+    """Encode one export -> where it ran ('runpod' | 'local'). With `remote` the Pod's NVENC worker is tried first and any
+    problem falls back to this PC (hardware encoder, then libx264)."""
     tmp = out.with_name(out.stem + ".tmp.mp4")
     enc = pick_encoder(cfg)
-    for name in dict.fromkeys([enc, "libx264"]):
-        args = ["-i", cuts_mp4, "-i", audio, "-vf", vf, "-map", "0:v:0", "-map", "1:a:0",
-                "-c:v", name, *ENCODER_ARGS[name], "-pix_fmt", "yuv420p", "-r", str(FPS), "-g", "60",
-                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", f"{total:.3f}",
-                "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact",
-                "-flags:a", "+bitexact", "-movflags", "+faststart", "-f", "mp4", tmp]
+    if remote:
         try:
-            _ffmpeg(cfg, args, timeout=1800)
+            from . import runpod_helper
+            runpod_helper.render(cfg, export_args(cuts_mp4, audio, ass, total, enc), enc, ass, total, tmp)
             tmp.replace(out)
-            return
+            return "runpod"
+        except Exception as exc:
+            tmp.unlink(missing_ok=True)
+            log.warning("media-job: not rendered on the Pod (%s); rendering here", str(exc)[:200])
+    for name in dict.fromkeys([enc, "libx264"]):
+        try:
+            _ffmpeg(cfg, [*export_args(cuts_mp4, audio, ass, total, name), tmp], timeout=1800)
+            tmp.replace(out)
+            return "local"
         except RenderError as exc:
             tmp.unlink(missing_ok=True)
             if name == "libx264":
                 raise
             log.warning("media-job: %s failed (%s); retrying with libx264", name, str(exc)[:120])
+    raise RenderError("no encoder worked")
+
+
+# ------------------------------------------------------------------ RunPod session
+def wants_pod(cfg: Config, setting: str = "auto", voice_mode: str = "auto") -> bool:
+    """Should this run start the RunPod worker (voice cloning and the NVENC render)? 'off' never, 'on' always (when the
+    account is set up); 'auto' when the voice would be cloned or [movie] render_on = "runpod"."""
+    if setting == "off":
+        return False
+    from . import movie, pod_session
+    if not get_env_key("RUNPOD_API_KEY") or not pod_session.settings(cfg)["auto"]:
+        return False
+    if setting == "on":
+        return True
+    try:
+        cloned = voice_mode != "edge" and voice_plan(cfg, voice_mode)[0] == "clone"
+    except JobError:
+        cloned = False
+    return cloned or str(movie.settings(cfg)["render_on"]) == "runpod"
+
+
+@contextlib.contextmanager
+def pod(cfg: Config, enabled: bool):
+    """The RunPod worker for the duration of a run, like movie.bat: `runpod up` first, `runpod down` whatever happens
+    (the session ends only the Pod it created; the caps are [runpod] max_minutes / max_usd). A Pod that does not start
+    leaves the voice to edge-tts and the render to this PC."""
+    if not enabled:
+        yield False
+        return
+    from . import pod_session
+    s = pod_session.settings(cfg)
+    print(f"RunPod: starting a GPU Pod for the cloned voice and the render (caps: {s['max_minutes']} min / "
+          f"${float(s['max_usd']):.2f}); it is ended when this run finishes")
+    try:
+        up = pod_session.up(cfg) == 0
+    except Exception:
+        log.exception("media-job: the RunPod worker did not start (edge-tts voice, local render)")
+        up = False
+    try:
+        yield up
+    finally:
+        try:
+            pod_session.down(cfg, quiet=True)
+        except Exception:
+            log.exception("media-job: COULD NOT END THE POD; check the RunPod console")
 
 
 # ------------------------------------------------------------------ verification
@@ -661,27 +776,231 @@ def measure_lufs(cfg: Config, path: Path) -> float | None:
     return float(m[1]) if m else None
 
 
-# ------------------------------------------------------------------ credits
-def write_description(job: dict, visuals: list[Visual], track: dict | None, out: Path) -> None:
-    lines = [job["badge"].title() + ": " + job["slug"].replace("-", " "), "", "Sources & Credits:"]
-    seen = set()
-    for number, url in enumerate(job["sources"], 1):
-        name = ""
-        for v in visuals:
-            if v.path.name.startswith(f"{number:02d}_") and v.credit:
-                name = v.credit.split(" | ")[0].strip()
-        host = urllib.parse.urlparse(url).netloc.replace("www.", "")
-        label = f"{name} (YouTube)" if name and "youtu" in host else ("TMDB" if "themoviedb" in host else host)
-        if url not in seen:
-            lines.append(f"- {label}: {url}")
-            seen.add(url)
-    if any("themoviedb" in u for u in job["sources"]):
-        from .movie_media import TMDB_NOTICE
-        lines.append(TMDB_NOTICE)
-    credit = music.attribution_line(track)
-    if credit:
-        lines.append(credit)
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+# ------------------------------------------------------------------ upload metadata
+# The same fields the review dashboard shows for a movie Short (title 10-60 characters, a one-line description of at
+# most 90, 8-15 tags led by the channel's, YouTube hashtags, 4-5 Instagram and 4-5 TikTok hashtags) and the same
+# upload-sheet layout as export.py; the description ends with the required "Sources & Credits:" line.
+BADGE_BUCKET = {                       # the film bucket a badge belongs to (movie_hashtags.CATEGORY); job.json "bucket" wins
+    "TRAILER BREAKDOWN": "trailer_poster_breakdown", "MARVEL BREAKDOWN": "trailer_poster_breakdown",
+    "MARVEL THEORY": "fan_theories", "MONSTERVERSE RECAP": "franchise_order", "CINEMA SPARK": "talk_of_town",
+}
+TITLE_MIN, TITLE_MAX, DESCRIPTION_MAX = 10, 60, 90
+TAGS_MIN, TAGS_MAX = 8, 15
+FILLER_TAGS = ["movie news", "movie trailer", "film facts", "movie breakdown", "cinema", "movie shorts"]
+EXPORT_NAMES = {"reels_clean.mp4": "Instagram Reels / TikTok (no Subscribe badge)",
+                "shorts_yt.mp4": "YouTube Shorts (Subscribe + bell)"}
+
+
+def _cut_at_word(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—") if " " in text[:limit] else text[:limit]
+
+
+def clean_source_link(url: str) -> str:
+    """The page to credit: a YouTube watch link without the time stamp, a TMDB film page without /images or #pick."""
+    parts = urllib.parse.urlparse(url)
+    host = parts.netloc.lower()
+    if "youtube.com" in host:
+        v = urllib.parse.parse_qs(parts.query).get("v", [""])[0]
+        return f"https://www.youtube.com/watch?v={v}" if v else url.split("#")[0]
+    if "youtu.be" in host:
+        return f"https://www.youtube.com/watch?v={parts.path.strip('/')}"
+    m = re.match(r"(/movie/\d+[^/]*)", parts.path)
+    if "themoviedb.org" in host and m:
+        return f"https://www.themoviedb.org{m[1]}"
+    return url.split("#")[0]
+
+
+def used_sources(job: dict, plan: dict, assets: Path) -> list[dict]:
+    """The job's sources that the cuts really use, in source order: [{number, url, link, kind, outlet}]."""
+    numbers = sorted({int(m[1]) for c in plan.get("cuts", []) if (m := re.match(r"(\d+)_", str(c.get("file", ""))))})
+    out = []
+    for n in numbers:
+        if not 1 <= n <= len(job["sources"]):
+            continue
+        url = job["sources"][n - 1]
+        link = clean_source_link(url)
+        if "youtu" in urllib.parse.urlparse(url).netloc:
+            channel = ""
+            for p in sorted(assets.glob(f"{n:02d}_*.credit.txt")):
+                channel = p.read_text(encoding="utf-8", errors="replace").split(" | ")[0].strip()
+            outlet = f"{channel} (YouTube)" if channel and channel != "NA" else "YouTube"
+            kind = "trailer"
+        elif "themoviedb" in urllib.parse.urlparse(url).netloc:
+            outlet, kind = "TMDB", "still"
+        else:
+            outlet, kind = urllib.parse.urlparse(url).netloc.replace("www.", ""), "other"
+        out.append({"number": n, "url": url, "link": link, "kind": kind, "outlet": outlet})
+    return out
+
+
+def default_title(job: dict) -> str:
+    first = re.split(r"(?<=[.!?])\s+", job["script"])[0].rstrip(".!?")
+    title = _cut_at_word(first, TITLE_MAX)
+    if len(title) < TITLE_MIN:
+        title = _cut_at_word(f"{job['badge'].title()}: {job['slug'].replace('-', ' ')}", TITLE_MAX)
+    return title
+
+
+def default_description(job: dict) -> str:
+    sentences = re.split(r"(?<=[.!?])\s+", job["script"])
+    return _cut_at_word(sentences[1] if len(sentences) > 1 else sentences[0], DESCRIPTION_MAX)
+
+
+def build_upload_pack(cfg: Config, job: dict, plan: dict, track: dict | None, assets: Path) -> dict:
+    """Everything the upload form needs for one job. Raises JobError when an authored field breaks a review rule."""
+    from . import movie, movie_hashtags, movie_media
+    chan = movie.settings(cfg)
+    bucket = str(job.get("bucket") or BADGE_BUCKET.get(job["badge"].upper(), "talk_of_town"))
+    films = [str(f) for f in job.get("films") or []]
+    actors = [str(a) for a in job.get("actors") or []]
+    title = mask(str(job.get("title") or default_title(job)).strip())
+    if not TITLE_MIN <= len(title) <= TITLE_MAX:
+        raise JobError(f"title must be {TITLE_MIN}-{TITLE_MAX} characters, got {len(title)}: {title!r}")
+    description = mask(_cut_at_word(str(job.get("description") or default_description(job)), DESCRIPTION_MAX))
+
+    sources = used_sources(job, plan, assets)
+    credit = "Sources & Credits: " + "; ".join(dict.fromkeys(f"{s['outlet']}, {s['link']}" for s in sources))
+    if not sources:
+        raise JobError("no source of this job is used by its cuts; there is nothing to credit")
+    channels = [s["outlet"].replace(" (YouTube)", "") for s in sources if s["kind"] == "trailer"]
+    parts = []
+    if channels:
+        parts.append("official trailers by " + ", ".join(dict.fromkeys(channels)) + " via YouTube")
+    if any(s["kind"] == "still" for s in sources):
+        parts.append("film stills from TMDB")
+    footage = ("Footage: " + " and ".join(parts) + ". Narration, captions and edit are ours; footage and artwork belong "
+               "to their studios and owners, shown for commentary.")
+    lines = [description, movie.follow_line(cfg), footage]
+    if any(s["kind"] == "still" for s in sources):
+        lines.append(movie_media.TMDB_NOTICE)
+    attribution = music.attribution_line(track)
+    if attribution:
+        lines.append(mask(attribution))
+
+    people = {"cast": [{"name": a} for a in actors]} if actors else {}
+    social = movie_hashtags.build(bucket, films, people, {}, actors)
+    tags = movie.branded([mask(str(t)) for t in job.get("tags") or []],
+                         [chan["channel_name"], chan["channel_handle"].lstrip("@")])
+    for extra in (*films, *actors, *FILLER_TAGS):
+        if len(tags) >= TAGS_MIN:
+            break
+        if extra.lower() not in {t.lower() for t in tags}:
+            tags.append(extra)
+    tags = tags[:TAGS_MAX]
+    hashtags = movie.branded([t for t in social["instagram"] if t != movie_hashtags.CHANNEL_TAG][:7],
+                             ["#" + chan["channel_name"].replace(" ", "")])[:8]
+    return {"title": title, "description": description, "description_body": "\n".join(lines), "credit_line": credit,
+            "tags": tags, "hashtags": hashtags, "instagram_hashtags": social["instagram"],
+            "tiktok_hashtags": social["tiktok"], "bucket": bucket, "films": films, "actors": actors,
+            "sources": [{"outlet": s["outlet"], "url": s["link"], "kind": s["kind"]} for s in sources],
+            "music": ({"title": track.get("title"), "attribution": attribution} if track else None)}
+
+
+def full_description(pack: dict) -> str:
+    """What is pasted into the upload form: the body, the YouTube hashtags, and the locked credit line last."""
+    return "\n\n".join(x for x in (pack["description_body"].strip(), " ".join(pack["hashtags"]), pack["credit_line"]) if x)
+
+
+def render_upload_sheet(pack: dict, mp4_names: list[str]) -> str:
+    """The upload sheet text (description.txt): the export.py layout plus the Instagram and TikTok hashtag sections."""
+    from . import export
+    from .export import SHEET_RULE
+    full = full_description(pack)
+    tags = export.fit_tags(pack["tags"])
+    sheet = "\n".join([
+        "UPLOAD SHEET - copy each section into YouTube Studio / Reels / TikTok. Nothing was uploaded for you.", "",
+        SHEET_RULE, "TITLE", SHEET_RULE, pack["title"], "",
+        SHEET_RULE, export.DESCRIPTION_HEADER, SHEET_RULE, full, "",
+        SHEET_RULE, "HASHTAGS (YouTube; already inside the description)", SHEET_RULE, " ".join(pack["hashtags"]), "",
+        SHEET_RULE, f"TAGS (comma separated, {sum(len(t) for t in tags)} characters)", SHEET_RULE, ", ".join(tags), "",
+        SHEET_RULE, "INSTAGRAM HASHTAGS", SHEET_RULE, " ".join(pack["instagram_hashtags"]), "",
+        SHEET_RULE, "TIKTOK HASHTAGS", SHEET_RULE, " ".join(pack["tiktok_hashtags"]), "",
+        SHEET_RULE, "NOT FOR PASTING", SHEET_RULE,
+        *[f"Video file:  {n}  -> {EXPORT_NAMES.get(n, '')}" for n in mp4_names],
+        f"Bucket:      {pack['bucket']}", f"Films:       {', '.join(pack['films']) or '-'}", ""])
+    export.verify_sheet(sheet)                       # the description must end with the credit line
+    return sheet
+
+
+def write_metadata(cfg: Config, job_dir: Path, job: dict, plan: dict, track: dict | None) -> dict:
+    """description.txt (upload sheet) and upload_pack.json (the same fields, machine readable). Videos are not touched."""
+    pack = build_upload_pack(cfg, job, plan, track, job_dir / "assets")
+    names = [n for n in EXPORT_NAMES if (job_dir / n).is_file()] or list(EXPORT_NAMES)
+    (job_dir / "description.txt").write_text(render_upload_sheet(pack, names), encoding="utf-8")
+    out = {**pack, "description_full": full_description(pack), "files": {n: EXPORT_NAMES[n] for n in names}}
+    (job_dir / "upload_pack.json").write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return out
+
+
+class EditError(JobError):
+    """A human edit that breaks a rule (the review dashboard's rules)."""
+
+
+def load_pack(job_dir: Path) -> dict:
+    try:
+        return json.loads((Path(job_dir) / "upload_pack.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise JobError(f"no readable upload_pack.json in {Path(job_dir).name} ({exc})")
+
+
+def save_edit(job_dir: Path, title: str, description: str, tags: list) -> dict:
+    """A human edit of title / description / tags, saved to upload_pack.json and description.txt exactly as the review
+    dashboard does it: profanity masked, the 'Sources & Credits:' line locked and re-attached, the hashtags untouched."""
+    job_dir = Path(job_dir)
+    pack = load_pack(job_dir)
+    title = mask(str(title)).strip()
+    if not title:
+        raise EditError("title cannot be empty")
+    if len(title) > 100:
+        raise EditError("title is longer than 100 characters")
+    body = "\n".join(ln for ln in mask(str(description)).splitlines() if not ln.startswith(CREDIT_PREFIX)).strip()
+    if not isinstance(tags, list):
+        raise EditError("tags must be a list")
+    clean: list[str] = []
+    for t in tags:
+        t = mask(str(t)).strip().lstrip("#").strip()
+        if t and t.lower() not in {c.lower() for c in clean}:
+            clean.append(t[:40])
+    if len(clean) > 30:
+        raise EditError("at most 30 tags")
+    pack.update(title=title, description_body=body, tags=clean,
+                description=next((ln.strip() for ln in body.splitlines() if ln.strip()), ""))
+    pack["description_full"] = full_description(pack)
+    if len(pack["description_full"]) > 5000:
+        raise EditError("description is longer than 5000 characters")
+    pack["human_edited"] = True
+    names = [n for n in EXPORT_NAMES if (job_dir / n).is_file()] or list(pack.get("files") or EXPORT_NAMES)
+    sheet = render_upload_sheet(pack, names)                    # also re-checks that the credit line ends the description
+    (job_dir / "upload_pack.json").write_text(json.dumps(pack, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (job_dir / "description.txt").write_text(sheet, encoding="utf-8")
+    return pack
+
+
+def track_for(cfg: Config, plan: dict, slug: str) -> dict | None:
+    """The music track a job was rendered with: the one recorded in plan.json, else the one the render chose for this slug
+    (the choice is a hash of the slug over the track list, so it can be repeated)."""
+    tracks = music.ensure_music(cfg)
+    wanted = (plan.get("music") or {}).get("file")
+    if wanted:
+        for t in tracks:
+            if t.get("file") == wanted:
+                return t
+    return music.pick_track(tracks, slug)
+
+
+def backfill_metadata(cfg: Config, job_dir: Path) -> dict:
+    """Rewrite description.txt and upload_pack.json of a finished job from its job.json, plan.json and assets/.
+    No download, no render: the .mp4 files are never opened for writing."""
+    job_dir = job_dir.resolve()
+    job = load_job(job_dir)
+    try:
+        plan = json.loads((job_dir / "plan.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise JobError(f"{job['slug']}: no readable plan.json ({exc}); render this job first")
+    return write_metadata(cfg, job_dir, job, plan, track_for(cfg, plan, job["slug"]))
 
 
 # ------------------------------------------------------------------ one job
@@ -694,7 +1013,9 @@ class Result:
     notes: dict = field(default_factory=dict)
 
 
-def run_job(cfg: Config, job_dir: Path) -> Result:
+def run_job(cfg: Config, job_dir: Path, voice_mode: str = "auto", remote: bool = False) -> Result:
+    """Render one job folder. `voice_mode`: 'auto' (the owner's cloned voice when set up, else edge-tts), 'clone', 'edge'.
+    `remote`: try the Pod's NVENC worker for the final encode (the caller started the Pod, see pod())."""
     job_dir = job_dir.resolve()
     job = load_job(job_dir)
     slug = job["slug"]
@@ -708,7 +1029,7 @@ def run_job(cfg: Config, job_dir: Path) -> Result:
         res.notes["stills"] = sum(v.kind == "still" for v in visuals)
 
         log.info("media-job: %s: voice", slug)
-        joined, words, _dur, voice = build_voice(cfg, job["script"], work / "voice")
+        joined, words, _dur, voice = build_voice(cfg, job["script"], work / "voice", voice_mode)
         voice_wav = work / "voice.wav"
         loudnorm_voice(cfg, joined, voice_wav)
         total = round(_dur + TAIL, 3)
@@ -725,6 +1046,7 @@ def run_job(cfg: Config, job_dir: Path) -> Result:
         cuts_mp4 = build_cuts(cfg, cuts, work / "cuts", [v for v in visuals if v.kind == "still"])
         (job_dir / "plan.json").write_text(json.dumps({
             "duration": total, "voice": voice, "words": words,
+            "music": ({"file": track.get("file"), "title": track.get("title")} if track else None),
             "cuts": [{"file": c.visual.path.name, "kind": c.visual.kind, "start": c.start, "motion": c.motion,
                       "seconds": round(c.frames / FPS, 3)} for c in cuts]}, indent=1), encoding="utf-8")
         res.notes["cuts"] = [round(c.frames / FPS, 2) for c in cuts]
@@ -733,9 +1055,9 @@ def run_job(cfg: Config, job_dir: Path) -> Result:
             ass = work / f"{Path(name).stem}.ass"
             ass.write_text(build_ass(cfg, job["badge"], words, total, subscribe), encoding="utf-8")
             log.info("media-job: %s: encoding %s", slug, name)
-            encode(cfg, cuts_mp4, mix, ass, total, job_dir / name)
+            res.notes.setdefault("rendered_on", {})[name] = encode(cfg, cuts_mp4, mix, ass, total, job_dir / name, remote)
             res.files[name] = job_dir / name
-        write_description(job, visuals, track, job_dir / "description.txt")
+        write_metadata(cfg, job_dir, job, json.loads((job_dir / "plan.json").read_text(encoding="utf-8")), track)
         res.ok = True
     except Exception as exc:
         log.exception("media-job: %s failed", slug)
