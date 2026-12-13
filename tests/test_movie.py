@@ -964,6 +964,14 @@ class SourceChecks(unittest.TestCase):
             self.assertEqual(voiced, ["20260101-000000-1-micro_essay"])
             self.assertTrue(old.is_dir())                                                  # and kept for the render
 
+    def test_voices_wait_for_the_pod_when_movie_bat_says_so(self):
+        order = []
+        cfg = load_config()
+        draft = draft_for("micro_essay")
+        with tempfile.TemporaryDirectory() as tmp,                 mock.patch.dict("os.environ", {"MOVIE_POD_AFTER_SCRIPTS": "1"}),                 mock.patch.object(movie, "work_dir", return_value=Path(tmp)),                 mock.patch.object(movie, "write_draft", return_value=draft),                 mock.patch.object(movie, "start_pod", side_effect=lambda c: order.append("pod")),                 mock.patch.object(movie, "voiced_item", side_effect=lambda *a, **k: order.append("voice")),                 mock.patch.object(movie, "seed_hook_bank", return_value={"hooks": []}),                 mock.patch.object(movie.hookbank, "choose", return_value={"id": "p", "pattern": "p"}),                 mock.patch.object(movie, "current_radar", return_value={"films": []}),                 mock.patch.object(movie, "save_rotation"), mock.patch.object(movie.movie_learn, "write_playbook"):
+            movie.run_tts(cfg, 2, only=["micro_essay"])
+        self.assertEqual(order, ["pod", "voice", "voice"])               # every script first, then the Pod, then the voices
+
     def test_a_film_may_be_named_by_its_subtitle_or_its_main_title(self):
         self.assertEqual(movie.title_variants("Spider-Man: Brand New Day"), ["Spider-Man: Brand New Day", "Spider-Man", "Brand New Day"])
         self.assertEqual(movie.title_variants("Dune: Part Three"), ["Dune: Part Three", "Dune"])      # "Part Three" alone never counts
