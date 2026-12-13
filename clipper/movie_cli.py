@@ -91,10 +91,11 @@ def run(cfg: Config, args, log: logging.Logger) -> int:
                         bad += 1
                 return 1 if bad else 0
             with media_job.pod(cfg, media_job.wants_pod(cfg, args.runpod, args.voice)) as pod_up:   # one Pod for the whole run
+                ledger = media_job.BatchLedger()      # what earlier jobs of this run used: clips, time ranges, stills
                 for folder in folders:
                     try:
                         res = media_job.check_result(
-                            cfg, media_job.run_job(cfg, expand_path(folder), voice_mode=args.voice, remote=pod_up))
+                            cfg, media_job.run_job(cfg, expand_path(folder), voice_mode=args.voice, remote=pod_up, ledger=ledger))
                     except media_job.JobError as exc:
                         print(f"{folder}: FAILED: {exc}")
                         bad += 1
@@ -105,6 +106,8 @@ def run(cfg: Config, args, log: logging.Logger) -> int:
                           f"{', '.join(sorted(set(res.notes.get('rendered_on', {}).values()))) or '-'}")
                     for name, path in res.files.items():
                         print(f"  {path}")
+                    if res.notes.get("badge_changed"):
+                        print(f"  NOTE: badge changed to CINEMA SPARK: {res.notes['badge_changed']}")
                     for problem in res.problems:
                         print(f"  PROBLEM: {problem}")
                     bad += 0 if res.ok else 1

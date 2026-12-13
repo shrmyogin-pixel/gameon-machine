@@ -154,7 +154,7 @@ def job_view(folder: Path) -> dict:
     if not deleted:
         local = next((str(folder / n) for n in VIDEOS if (folder / n).is_file()), str(folder))
     return {
-        "slug": folder.name, "badge": job.get("badge", ""), "status": st["status"],
+        "slug": folder.name, "badge": plan.get("badge") or job.get("badge", ""), "status": st["status"],
         "status_label": STATUS_LABEL.get(st["status"], st["status"]), "files_deleted": deleted,
         "can_review": st["status"] in db.REVIEW_STATUSES,
         "title": pack.get("title") or job.get("title", ""),

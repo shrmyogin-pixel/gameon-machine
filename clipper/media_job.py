@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from datetime import date
 import json
 import logging
 import math
@@ -45,6 +46,7 @@ from .render import (ENCODER_ARGS, FONT_DIRS, H, W, RenderError, _ass_text, _ass
 log = logging.getLogger("clipper")
 
 FPS = 30
+X264_ARGS = ["-preset", "slow", "-crf", "18", "-maxrate", "10M", "-bufsize", "20M"]   # the local software encode
 GAP = 0.10                                   # seconds between sentences (spec: 0.08-0.12)
 TAIL = 0.3                                   # picture stays a moment after the voice
 CUT_MIN, CUT_MAX, CUT_TARGET = 2.5, 3.5, 3.0
@@ -76,8 +78,88 @@ def load_job(job_dir: Path) -> dict:
         if not str(job.get(key, "")).strip():
             raise JobError(f"job.json has no '{key}'")
     job["script"] = " ".join(str(job["script"]).split())
-    job["sources"] = [str(s) for s in job.get("sources", [])]
+    job["sources"], job["source_meta"] = normalize_sources(job.get("sources", []))
+    if not job.get("bucket") and job.get("category"):             # "category" is the review dashboard's name for the bucket
+        job["bucket"] = CATEGORY_ALIASES.get(str(job["category"]), str(job["category"]))
     return job
+
+
+CATEGORY_ALIASES = {"trailer_breakdown": "trailer_poster_breakdown"}
+SOURCE_KINDS = ("trailer", "teaser", "tv_spot", "interview", "featurette", "clip", "press", "image")
+
+
+def normalize_sources(raw) -> tuple[list[str], list[dict]]:
+    """job.json "sources" -> (urls, meta). An entry is a link, or an object:
+         {"url": ..., "kind": "teaser|trailer|tv_spot|interview|featurette|clip|press|image",
+          "mirrors": [other links to the same thing, tried when the first fails], "start": 12, "end": 95}
+    `start` / `end` (seconds) limit which part of a video may be cut. `meta` runs parallel to the urls."""
+    urls: list[str] = []
+    meta: list[dict] = []
+    for item in raw or []:
+        entry = item if isinstance(item, dict) else {"url": item}
+        url = str(entry.get("url") or "").strip()
+        if not url:
+            continue
+        kind = re.sub(r"[\s-]+", "_", str(entry.get("kind") or "").strip().lower())
+        mirrors = entry.get("mirrors") or entry.get("fallbacks") or []
+        mirrors = [mirrors] if isinstance(mirrors, str) else list(mirrors)
+
+        def seconds(key):
+            try:
+                value = float(entry.get(key))
+                return value if value >= 0 else None
+            except (TypeError, ValueError):
+                return None
+        urls.append(url)
+        meta.append({"kind": kind if kind in SOURCE_KINDS else "", "mirrors": [str(m).strip() for m in mirrors if str(m).strip()],
+                     "start": seconds("start"), "end": seconds("end")})
+    return urls, meta
+
+
+# ------------------------------------------------------------------ the TRAILER BREAKDOWN rule
+UPCOMING_BADGE, FALLBACK_BADGE = "TRAILER BREAKDOWN", "CINEMA SPARK"
+
+
+def tmdb_release_dates(job: dict) -> list[tuple[str, str]]:
+    """[(film title, release_date 'YYYY-MM-DD' or '')] for every film the job's TMDB sources point at (needs TMDB_API_KEY)."""
+    out: list[tuple[str, str]] = []
+    if not get_env_key("TMDB_API_KEY"):
+        return out
+    from .movie_media import _tmdb
+    for url in job["sources"]:
+        if "themoviedb.org" not in urllib.parse.urlparse(url).netloc:
+            continue
+        m = re.search(r"/movie/(\d+)", url)
+        film = m[1] if m else _tmdb_search(url)
+        if not film:
+            continue
+        try:
+            info = _tmdb(f"/movie/{film}", {})
+            out.append((str(info.get("title") or film), str(info.get("release_date") or "")))
+        except Exception as exc:
+            log.info("media-job: tmdb film %s lookup failed (%s)", film, type(exc).__name__)
+    return out
+
+
+def enforce_badge(job: dict, today: date | None = None, dates: list[tuple[str, str]] | None = None) -> tuple[str, str]:
+    """-> (badge to use, reason when it was changed else ''). TRAILER BREAKDOWN is for upcoming films only: every film
+    the job's TMDB sources name must have a release_date strictly after today. Anything else (released, no date, no TMDB
+    source, no key) cannot be shown to be upcoming, so the badge becomes CINEMA SPARK."""
+    badge = str(job["badge"]).strip()
+    if badge.upper() != UPCOMING_BADGE:
+        return badge, ""
+    today = today or date.today()
+    rows = tmdb_release_dates(job) if dates is None else dates
+    if not rows:
+        return FALLBACK_BADGE, f"{UPCOMING_BADGE} needs a TMDB release date after {today}; none could be read"
+    for title, released in rows:
+        try:
+            when = date.fromisoformat(released)
+        except ValueError:
+            return FALLBACK_BADGE, f"{title}: no release date, so it is not shown to be upcoming"
+        if when <= today:
+            return FALLBACK_BADGE, f"{title} came out {when} (not after {today})"
+    return badge, ""
 
 
 # ------------------------------------------------------------------ 1. visual supply
@@ -88,6 +170,42 @@ class Visual:
     dur: float = 0.0
     crop: str | None = None       # a cropdetect result that removes letterbox bars
     credit: str = ""
+    source: str = ""              # the job.json source URL this file came from
+    width: int = 0                # picture size as the file has it
+    height: int = 0
+    label: str = ""               # the source's kind: teaser, trailer, tv_spot, interview, ...
+    span: tuple | None = None     # (start, end) seconds of the video the job allows to be cut
+
+
+def video_key(url: str) -> str:
+    """One name for a video however its link is written (watch?v=ID&t=20s, youtu.be/ID); other links are used whole."""
+    parts = urllib.parse.urlparse(url)
+    if "youtu.be" in parts.netloc:
+        return "yt:" + parts.path.strip("/")
+    if "youtube.com" in parts.netloc:
+        vid = urllib.parse.parse_qs(parts.query).get("v", [""])[0]
+        if vid:
+            return "yt:" + vid
+    return url.split("#")[0]
+
+
+@dataclass
+class BatchLedger:
+    """What the jobs of one batch have already used, so the next job reaches for something else: source videos, the time
+    ranges cut from them, TMDB backdrops (by file, with the positions they held in the film's ranked list), and how many
+    Ken Burns moves have been handed out (the next job starts its rotation elsewhere)."""
+    videos: set = field(default_factory=set)
+    ranges: dict = field(default_factory=dict)         # video key -> [(start, end)]
+    stills: set = field(default_factory=set)           # TMDB image file names
+    picks: dict = field(default_factory=dict)          # TMDB film id -> {positions in its ranked backdrop list}
+    moves: int = 0
+
+    def overlap(self, key: str, start: float, end: float) -> float:
+        return sum(max(0.0, min(end, b) - max(start, a)) for a, b in self.ranges.get(key, []))
+
+    def use_range(self, key: str, start: float, end: float) -> None:
+        self.videos.add(key)
+        self.ranges.setdefault(key, []).append((round(start, 2), round(end, 2)))
 
 
 def _download(url: str, dest: Path, timeout: float = 40.0) -> bool:
@@ -126,51 +244,144 @@ def _fetch_youtube(url: str, assets: Path, number: int) -> None:
         raise JobError(f"yt-dlp exit {code}: {out.strip()[-160:]}")
 
 
-def _tmdb_backdrops(url: str) -> list[str]:
-    """Original-size backdrop URLs of the film on a themoviedb.org page, best first. API when a key is set, else the page.
+def _tmdb_search(url: str) -> str | None:
+    """The id of the first film TMDB finds for a themoviedb.org/search?query=<title> link (needs TMDB_API_KEY)."""
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("query", [""])[0].strip()
+    if not query or not get_env_key("TMDB_API_KEY"):
+        return None
+    from .movie_media import _tmdb
+    try:
+        rows = _tmdb("/search/movie", {"query": query}).get("results", [])
+    except Exception as exc:
+        log.info("media-job: tmdb search %r failed (%s)", query, type(exc).__name__)
+        return None
+    return str(rows[0]["id"]) if rows else None
 
-    `...#pick=16,29,30` takes exactly those positions of the film's full backdrop list (sorted by TMDB votes), in that
-    order: how a job asks for particular frames (a character, a scene) instead of the top-voted promo art."""
-    m = re.search(r"/movie/(\d+)", url)
-    if not m:
+
+def _fragment(url: str) -> dict:
+    """The #pick=1,2&pool=backdrops+posters&take=8 part of a TMDB link as {key: value}."""
+    return {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(url).fragment).items()}
+
+
+def _pools(frag: dict) -> set[str]:
+    """Which TMDB image lists a link draws from: backdrops (default; 'stills' is the same), posters, or all."""
+    names = {n for n in re.split(r"[+,\s]+", str(frag.get("pool", "")).lower()) if n}
+    if names & {"all", "both"}:
+        return {"backdrops", "posters"}
+    out = set()
+    if names & {"backdrops", "stills", "backgrounds"}:
+        out.add("backdrops")
+    if "posters" in names:
+        out.add("posters")
+    return out or {"backdrops"}
+
+
+def _tmdb_target(url: str) -> tuple[str, str] | None:
+    m = re.search(r"/(movie|tv)/(\d+)", url)
+    if m:
+        return m[1], m[2]
+    film = _tmdb_search(url)                          # a themoviedb.org/search?query=... link names the film by title
+    return ("movie", film) if film else None
+
+
+def _tmdb_backdrops(url: str, ledger: BatchLedger | None = None) -> list[str]:
+    """Image URLs (original size) for a themoviedb.org link, best first. API when a key is set, else the page.
+
+    The pool: backdrops (default; `#pool=stills` is the same), `#pool=posters`, or `#pool=all`. They form ONE ranked list,
+    backdrops first (TMDB votes), then posters; `#pick=16,29,30` takes exactly those positions of that list, in that order
+    (how a job asks for a character or a scene instead of the top-voted promo art). `#take=N` is how many to download
+    (default 6). Without a pick the list is filtered to large images (backdrops 1920+ wide, relaxed to 1280+ when there are
+    too few; posters 1000+), and posters join as a last resort when a film has almost no backdrops.
+
+    With a `ledger`, images an earlier job of the batch already used go last (a pick that was taken is replaced by the
+    next-best unused positions), so two jobs on the same film do not show the same pictures."""
+    target = _tmdb_target(url)
+    if not target:
         return []
-    film = m[1]
-    pick = re.search(r"pick=([\d,]+)", urllib.parse.urlparse(url).fragment)
+    media, film = target
+    frag = _fragment(url)
+    pools = _pools(frag)
+    pick = frag.get("pick")
+    try:
+        take = max(1, min(int(frag.get("take", 6)), 20))
+    except ValueError:
+        take = 6
+    taken = ledger.stills if ledger else set()
     if get_env_key("TMDB_API_KEY"):
         from .movie_media import TMDB_IMAGES, _tmdb
-        for params in ({"include_image_language": "null"}, {}):
+        langs = "en,null" if "posters" in pools else "null"
+        for params in ({"include_image_language": langs}, {}):
             try:
-                rows = _tmdb(f"/movie/{film}/images", params).get("backdrops", [])
+                data = _tmdb(f"/{media}/{film}/images", params)
             except Exception as exc:
                 log.info("media-job: tmdb images for %s failed (%s)", film, type(exc).__name__)
-                rows = []
-            rows = [r for r in rows if r.get("file_path")]
-            rows.sort(key=lambda r: -float(r.get("vote_average") or 0))
-            if pick:
-                idx = [int(i) for i in pick[1].split(",") if i]
-                return [TMDB_IMAGES + rows[i]["file_path"] for i in idx if i < len(rows)]
-            rows = [r for r in rows if int(r.get("width") or 0) >= 1920]
-            if rows:
+                data = {}
+
+            def ranked(rows):
+                rows = [r for r in rows or [] if r.get("file_path")]
                 rows.sort(key=lambda r: -float(r.get("vote_average") or 0))
-                return [TMDB_IMAGES + r["file_path"] for r in rows[:8]]
+                return rows
+            back, posters = ranked(data.get("backdrops")), ranked(data.get("posters"))
+            rows = (back if "backdrops" in pools else []) + (posters if "posters" in pools else [])
+            ranked_rows = list(enumerate(rows))
+            used = lambda r: r["file_path"].lstrip("/") in taken
+            if pick and rows:
+                want = [i for i in (int(x) for x in pick.split(",") if x.strip().isdigit()) if i < len(rows)]
+                chosen = [i for i in want if not used(rows[i])]
+                spare = [i for i, r in ranked_rows if i not in want and not used(r)]
+                chosen += spare[:len(want) - len(chosen)]
+                chosen += [i for i in want if i not in chosen][:len(want) - len(chosen)]      # nothing unused is left
+                if ledger is not None:
+                    ledger.picks.setdefault(film, set()).update(chosen)
+                return [TMDB_IMAGES + rows[i]["file_path"] for i in chosen]
+
+            def big(rows_, floor_b, floor_p):
+                out = []
+                for i, r in rows_:
+                    floor = floor_p if r in posters else floor_b
+                    if int(r.get("width") or 0) >= floor:
+                        out.append((i, r))
+                return out
+            cand = big(ranked_rows, 1920, 1000)
+            if len(cand) < take:                                      # a deeper pool: the smaller backdrops too
+                cand = big(ranked_rows, 1280, 1000)
+            if len(cand) < min(take, 3) and "posters" not in pools:   # almost no backdrops: posters as a last resort
+                extra = [(len(rows) + k, r) for k, r in enumerate(posters) if int(r.get("width") or 0) >= 1000]
+                cand += extra
+                rows = rows + posters
+            if cand:
+                cand.sort(key=lambda t: (used(t[1]), -float(t[1].get("vote_average") or 0)))
+                if ledger is not None:
+                    ledger.picks.setdefault(film, set()).update(i for i, _ in cand[:take])
+                return [TMDB_IMAGES + r["file_path"] for _, r in cand[:max(take, 8)]]
+    if media != "movie":
+        return []
     try:                                             # no key / no result: the public page lists the same files
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en-US"})
+        req = urllib.request.Request(f"https://www.themoviedb.org/movie/{film}/images/backdrops",
+                                     headers={"User-Agent": UA, "Accept-Language": "en-US"})
         with urllib.request.urlopen(req, timeout=25) as resp:
             html = resp.read(3_000_000).decode("utf-8", "replace")
     except Exception as exc:
         log.info("media-job: tmdb page %s failed (%s)", url[:80], type(exc).__name__)
         return []
     files = list(dict.fromkeys(re.findall(r"image\.tmdb\.org/t/p/[\w]+/(\w+\.jpg)", html)))
-    return [f"https://image.tmdb.org/t/p/original/{f}" for f in files[:8]]
+    files.sort(key=lambda f: f in taken)                 # stable: unused first, page order kept
+    return [f"https://image.tmdb.org/t/p/original/{f}" for f in files[:max(take, 8)]]
 
 
-def _fetch_tmdb(url: str, assets: Path, number: int) -> int:
+def _fetch_tmdb(url: str, assets: Path, number: int, ledger: BatchLedger | None = None) -> int:
     got = 0
-    links = _tmdb_backdrops(url)
-    limit = len(links) if "pick=" in url else 6
+    links = _tmdb_backdrops(url, ledger)
+    frag = _fragment(url)
+    try:
+        limit = len(links) if frag.get("pick") else max(1, min(int(frag.get("take", 6)), 20))
+    except ValueError:
+        limit = 6
     for link in links:
         if _download(link, assets / f"{number:02d}_backdrop_{got + 1}.jpg"):
             got += 1
+            if ledger is not None:
+                ledger.stills.add(link.rsplit("/", 1)[-1])
         if got >= limit:
             break
     if not got:
@@ -178,24 +389,106 @@ def _fetch_tmdb(url: str, assets: Path, number: int) -> int:
     return got
 
 
-def gather_assets(job: dict, assets: Path) -> None:
-    """Fill assets/ with one numbered group of files per source. Idempotent; a failing source never stops the job."""
+def reuse_downloaded(url: str, assets: Path, number: int) -> bool:
+    """When a download is refused (bot check, rate limit), copy the same video from another job folder next to this
+    one, if an earlier job already downloaded it: NN_* of that job whose job.json source has the same video id."""
+    key = video_key(url)
+    for other in sorted(assets.parent.parent.iterdir()):
+        job_file = other / "job.json"
+        if other == assets.parent or not job_file.is_file():
+            continue
+        try:
+            sources = normalize_sources(json.loads(job_file.read_text(encoding="utf-8-sig")).get("sources", []))[0]
+        except (OSError, ValueError):
+            continue
+        for n, src in enumerate(sources, 1):
+            if video_key(str(src)) != key:
+                continue
+            files = [f for f in (other / "assets").glob(f"{n:02d}_*") if f.suffix.lower() in VIDEO_EXTS and f.stat().st_size > 20_000]
+            for f in files:
+                shutil.copyfile(f, assets / f"{number:02d}_{f.name[3:]}")
+                credit = f.with_suffix(".credit.txt")
+                if credit.is_file():
+                    shutil.copyfile(credit, (assets / f"{number:02d}_{f.name[3:]}").with_suffix(".credit.txt"))
+            if files:
+                log.info("media-job: reused the copy of %s that %s downloaded", key, other.name)
+                return True
+    return False
+
+
+def _fetch_direct(url: str, assets: Path, number: int) -> bool:
+    """A link straight to a picture or a video file (a press kit, a studio's CDN, a mirror). False when it is neither."""
+    parts = urllib.parse.urlparse(url)
+    ext = Path(parts.path).suffix.lower()
+    host = parts.netloc.replace("www.", "")
+    if ext in IMAGE_EXTS:
+        if not _download(url, assets / f"{number:02d}_image{ext}"):
+            raise JobError("the picture could not be downloaded (or is under 1280 px wide)")
+        (assets / f"{number:02d}_image.credit.txt").write_text(f"{host} | {url}", encoding="utf-8")
+        return True
+    if ext in VIDEO_EXTS:
+        dest = assets / f"{number:02d}_clip{ext}"
+        tmp = dest.with_name(dest.name + ".part")
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=40) as resp, tmp.open("wb") as f:
+                size = 0
+                while chunk := resp.read(1 << 20):
+                    size += len(chunk)
+                    if size > 600_000_000:
+                        raise JobError("the video file is over 600 MB")
+                    f.write(chunk)
+            if size < 20_000:
+                raise JobError("the video file is empty")
+            tmp.replace(dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+        (assets / f"{number:02d}_clip.credit.txt").write_text(f"{host} | {url}", encoding="utf-8")
+        return True
+    return False
+
+
+def _fetch_one(url: str, assets: Path, number: int, ledger: BatchLedger | None) -> None:
+    """One link, by what it is: YouTube / a video page (yt-dlp), TMDB images, or a direct picture / video file."""
+    host = urllib.parse.urlparse(url).netloc.lower()
+    if "themoviedb.org" in host:
+        _fetch_tmdb(url, assets, number, ledger)
+    elif "youtube.com" in host or "youtu.be" in host:
+        _fetch_youtube(url, assets, number)
+    elif not _fetch_direct(url, assets, number):      # Dailymotion, Vimeo, a press / article page with an embedded video
+        _fetch_youtube(url, assets, number)
+
+
+def gather_assets(job: dict, assets: Path, ledger: BatchLedger | None = None) -> None:
+    """Fill assets/ with one numbered group of files per source. Idempotent. A source may list `mirrors` (tried in order
+    when the first link fails); when every link fails, a copy another job already downloaded is used; a source that still
+    gives nothing is skipped and never stops the job."""
     assets.mkdir(parents=True, exist_ok=True)
+    meta = job.get("source_meta") or [{}] * len(job["sources"])
     for number, url in enumerate(job["sources"], 1):
         have = [p for p in assets.glob(f"{number:02d}_*") if p.suffix.lower() in VIDEO_EXTS | IMAGE_EXTS
                 and p.stat().st_size > 20_000]
         if have:
             continue
-        host = urllib.parse.urlparse(url).netloc.lower()
-        try:
-            if "youtube.com" in host or "youtu.be" in host:
-                _fetch_youtube(url, assets, number)
-            elif "themoviedb.org" in host:
-                _fetch_tmdb(url, assets, number)
-            else:
-                raise JobError("unsupported source")
-        except Exception as exc:
-            log.warning("media-job: %s: source %d (%s) skipped: %s", job["slug"], number, url, str(exc)[:200])
+        links = [url, *meta[number - 1].get("mirrors", [])]
+        if ledger is not None and video_key(url) in ledger.videos:
+            log.info("media-job: %s: source %d was already used by an earlier job of this batch; its cuts will come "
+                     "from other parts of the video", job["slug"], number)
+        failures: list[str] = []
+        for link in links:
+            try:
+                _fetch_one(link, assets, number, ledger)
+                if link != url:
+                    log.info("media-job: %s: source %d came from its mirror %s", job["slug"], number, link[:80])
+                break
+            except Exception as exc:
+                failures.append(f"{link[:60]}: {str(exc)[:120]}")
+                for stale in assets.glob(f"{number:02d}_*.part"):
+                    stale.unlink(missing_ok=True)
+        else:
+            if any(reuse_downloaded(link, assets, number) for link in links):
+                continue
+            log.warning("media-job: %s: source %d (%s) skipped: %s", job["slug"], number, url, " | ".join(failures))
 
 
 def _video_info(cfg: Config, path: Path) -> tuple[float, int, int]:
@@ -238,13 +531,14 @@ def load_visuals(cfg: Config, assets: Path) -> list[Visual]:
                 dur, iw, ih = _video_info(cfg, p)
                 if dur < 3:
                     continue
-                out.append(Visual(p, "video", dur, detect_letterbox(cfg, p, dur, iw, ih), credit))
+                out.append(Visual(p, "video", dur, detect_letterbox(cfg, p, dur, iw, ih), credit, "", iw, ih))
             elif ext in IMAGE_EXTS:
                 from PIL import Image
                 with Image.open(p) as im:
                     if im.width < STILL_MIN_WIDTH:
                         continue
-                out.append(Visual(p, "still", 0.0, None, credit))
+                    size = im.size
+                out.append(Visual(p, "still", 0.0, None, credit, "", size[0], size[1]))
         except Exception as exc:
             log.warning("media-job: %s is unusable (%s)", p.name, str(exc)[:80])
     return out
@@ -270,9 +564,10 @@ class Cut:
     motion: int = 0               # still: which Ken Burns move
     frames: int = 0
     path: Path | None = None
+    crop: str = "center"          # how the 9:16 window was placed: face | person | motion | center
 
 
-def plan_cuts(visuals: list[Visual], frames: list[int], seed: int) -> list[Cut]:
+def plan_cuts(visuals: list[Visual], frames: list[int], seed: int, ledger: BatchLedger | None = None) -> list[Cut]:
     """Spread the cuts over the sources: trailers get sub-clips along their length, stills get a move each time they
     are used, and the order alternates between sources so the same picture never plays twice in a row."""
     n = len(frames)
@@ -287,6 +582,12 @@ def plan_cuts(visuals: list[Visual], frames: list[int], seed: int) -> list[Cut]:
     def window(v: Visual) -> tuple[float, float]:
         a = 5.0 if v.dur > 40 else 0.0                         # past the studio logos
         b = v.dur - (6.0 if v.dur > 70 else 1.0)               # before the billing / end cards
+        if v.label in ("interview", "featurette", "clip", "press"):
+            a, b = (2.0 if v.dur > 20 else 0.0), v.dur - (2.0 if v.dur > 20 else 0.5)    # no logo card to skip, but a breath
+        if v.span:                                             # the job's own limits, kept inside the file
+            lo, hi = v.span
+            a = max(a if lo is None else lo, 0.0)
+            b = min(b if hi is None else hi, v.dur - 0.5)
         return a, max(b, a + length)
 
     caps = {id(v): max(1, int((window(v)[1] - window(v)[0]) // length)) for v in videos}
@@ -326,9 +627,11 @@ def plan_cuts(visuals: list[Visual], frames: list[int], seed: int) -> list[Cut]:
             a, b = window(v)
             span = max(b - a - length, 0.0)
             starts = [a + span * (j + 0.5) / k for j in range(k)]
+            if ledger is not None and v.source:
+                starts = distinct_starts(starts, a, a + span, length, ledger, video_key(v.source))
             slots[id(v)] = [Cut(v, start=round(s, 2)) for s in starts]
         else:
-            slots[id(v)] = [Cut(v, motion=(seed + order.index(v) + j) % 4) for j in range(k)]
+            slots[id(v)] = [Cut(v) for j in range(k)]
     cuts: list[Cut] = []
     queues = [slots[id(v)] for v in order if id(v) in slots]
     while any(queues):
@@ -339,7 +642,29 @@ def plan_cuts(visuals: list[Visual], frames: list[int], seed: int) -> list[Cut]:
         raise JobError(f"cut plan has {len(cuts)} cuts for {len(frames)} slots")
     for cut, f in zip(cuts, frames):
         cut.frames = f
+    used = assign_motions(cuts, base=3 * ledger.moves if ledger else seed)   # a batch walks one rotation across its jobs
+    if ledger is not None:
+        ledger.moves += used
+        for cut in cuts:
+            if cut.visual.kind == "video" and cut.visual.source:
+                ledger.use_range(video_key(cut.visual.source), cut.start, cut.start + cut.frames / FPS)
     return cuts
+
+
+def distinct_starts(starts: list[float], lo: float, hi: float, length: float, ledger: BatchLedger, key: str) -> list[float]:
+    """Move each wanted start to the nearest spot (0.5 s grid) of [lo, hi] whose `length` seconds do not overlap what
+    earlier jobs cut from this video or what this job already placed; when the video is used up, the least-overlapping spot."""
+    placed: list[float] = []
+    out: list[float] = []
+    grid = [lo + 0.5 * i for i in range(int(max(hi - lo, 0) / 0.5) + 1)] or [lo]
+    for want in starts:
+        def cost(t: float) -> tuple[float, float]:
+            mine = sum(max(0.0, min(t + length, q + length) - max(t, q)) for q in placed)
+            return (ledger.overlap(key, t, t + length) + mine, abs(t - want))
+        best = min(grid, key=cost)
+        placed.append(best)
+        out.append(best)
+    return out
 
 
 # ------------------------------------------------------------------ 2. voice and music
@@ -528,6 +853,32 @@ def loudnorm_voice(cfg: Config, src: Path, out: Path) -> None:
     _ffmpeg(cfg, ["-i", src, "-af", chain + ",aresample=48000", "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", out], timeout=300)
 
 
+def measure_lufs(cfg: Config, path: Path) -> float | None:
+    """Integrated loudness (LUFS) of a file's audio, or None when it cannot be measured."""
+    _, text = _ffmpeg_out(cfg, ["-i", str(path), "-vn", "-af", "ebur128", "-f", "null", "-"], timeout=300)
+    found = re.findall(r"I:\s+(-?\d+(?:\.\d+)?) LUFS", text)
+    return float(found[-1]) if found else None
+
+
+def trim_gain(measured: float | None, target: float = VOICE_LUFS) -> float:
+    """dB to add so a measured loudness lands on the target; 0 when it is already within 0.4 LU or cannot be trusted."""
+    if measured is None or abs(target - measured) <= 0.4 or not -40 < measured < 0:
+        return 0.0
+    return round(max(min(target - measured, 6.0), -6.0), 2)
+
+
+def trim_mix(cfg: Config, mix: Path) -> float:
+    """Bring the finished mix (voice + music) to -14 LUFS with a plain gain and the 0.95 limiter -> the dB applied.
+    Loudnorm on the voice alone lands low for a dynamic voice (the cloned one), so the mix is measured as well."""
+    gain = trim_gain(measure_lufs(cfg, mix))
+    if gain:
+        tmp = mix.with_name(mix.stem + "_trim.wav")
+        _ffmpeg(cfg, ["-i", mix, "-af", f"volume={gain}dB,alimiter=limit=0.95:level=disabled", "-ar", "48000",
+                      "-c:a", "pcm_s16le", tmp], timeout=300)
+        tmp.replace(mix)
+    return gain
+
+
 def mix_audio(cfg: Config, voice: Path, total: float, slug: str, out: Path) -> dict | None:
     """voice (-14 LUFS) + a Kevin MacLeod track at 12 % volume -> out (48 kHz stereo wav). Returns the track used."""
     from .worker import probe_duration
@@ -555,26 +906,74 @@ def mix_audio(cfg: Config, voice: Path, total: float, slug: str, out: Path) -> d
 SEG_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", "-an"]
 FILL = f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},setsar=1"
 MOTIONS = [                      # (zoom, x, y) of the zoompan; `on` = output frame, F = frames in the cut
-    ("1+0.14*on/{F}", "iw/2-iw/zoom/2", "ih/2-ih/zoom/2"),                # push in
-    ("1.14-0.14*on/{F}", "iw/2-iw/zoom/2", "ih/2-ih/zoom/2"),             # pull out
-    ("1.12", "(iw-iw/zoom)*on/{F}", "ih/2-ih/zoom/2"),                    # drift right
-    ("1.12", "(iw-iw/zoom)*(1-on/{F})", "ih/2-ih/zoom/2"),                # drift left
+    ("1+0.14*on/{F}", "iw/2-iw/zoom/2", "ih/2-ih/zoom/2"),                # 0 push in
+    ("1.12", "(iw-iw/zoom)*on/{F}", "ih/2-ih/zoom/2"),                    # 1 drift right
+    ("1.14-0.14*on/{F}", "iw/2-iw/zoom/2", "ih/2-ih/zoom/2"),             # 2 pull out
+    ("1.12", "(iw-iw/zoom)*(1-on/{F})", "ih/2-ih/zoom/2"),                # 3 drift left
+    ("1.12", "iw/2-iw/zoom/2", "(ih-ih/zoom)*(1-on/{F})"),                # 4 tilt up
+    ("1+0.14*on/{F}", "(iw-iw/zoom)*0.15", "(ih-ih/zoom)*0.15"),          # 5 push in toward the top left
+    ("1.12", "iw/2-iw/zoom/2", "(ih-ih/zoom)*on/{F}"),                    # 6 tilt down
+    ("1+0.14*on/{F}", "(iw-iw/zoom)*0.85", "(ih-ih/zoom)*0.85"),          # 7 push in toward the bottom right
 ]
+
+
+def assign_motions(cuts: list["Cut"], base: int = 0) -> int:
+    """Give every still cut its Ken Burns move, in playing order: 3 steps round the 8 moves each time, so neighbours always
+    differ in direction and the same still gets different moves. `base` shifts the start (jobs of a batch start elsewhere).
+    -> how many still cuts were given a move."""
+    n = 0
+    for cut in cuts:
+        if cut.visual.kind == "still":
+            cut.motion = (base + 3 * n) % len(MOTIONS)
+            n += 1
+    return n
 
 
 def render_cut(cfg: Config, cut: Cut, out: Path) -> None:
     f = cut.frames
-    if cut.visual.kind == "video":
-        crop = f"crop={cut.visual.crop}," if cut.visual.crop else ""
-        vf = f"{crop}{FILL},fps={FPS},tpad=stop_mode=clone:stop_duration=2,format=yuv420p"
-        args = ["-ss", f"{cut.start:.2f}", "-i", cut.visual.path, "-vf", vf, "-frames:v", str(f)]
+    v = cut.visual
+    if v.kind == "video":
+        crop = f"crop={v.crop}," if v.crop else ""
+        smart = _smart_video_crop(cfg, cut)
+        vf = f"{crop}{smart + ',' if smart else ''}{FILL},fps={FPS},tpad=stop_mode=clone:stop_duration=2,format=yuv420p"
+        args = ["-ss", f"{cut.start:.2f}", "-i", v.path, "-vf", vf, "-frames:v", str(f)]
     else:
-        z, x, y = (m.replace("{F}", str(f)) for m in MOTIONS[cut.motion % 4])
-        vf = ("crop='if(gt(iw/ih,9/16),ih*9/16,iw)':'if(gt(iw/ih,9/16),ih,iw*16/9)',"
+        z, x, y = (m.replace("{F}", str(f)) for m in MOTIONS[cut.motion % len(MOTIONS)])
+        plan = _smart_still_crop(cfg, cut)
+        first = (plan.vf if plan else "crop='if(gt(iw/ih,9/16),ih*9/16,iw)':'if(gt(iw/ih,9/16),ih,iw*16/9)'")
+        vf = (f"{first},"
               f"scale={W * 2}:{H * 2}:flags=lanczos,zoompan=z='{z}':x='{x}':y='{y}':d={f}:s={W}x{H}:fps={FPS},"
               "scale=out_range=tv,setsar=1,format=yuv420p")      # a JPEG is full range: tag the cut as tv range
-        args = ["-i", cut.visual.path, "-vf", vf, "-frames:v", str(f)]
+        args = ["-i", v.path, "-vf", vf, "-frames:v", str(f)]
     _ffmpeg(cfg, [*args, *SEG_ARGS, "-r", str(FPS), out], timeout=600)
+
+
+def _smart_video_crop(cfg: Config, cut: Cut) -> str:
+    """The subject-aware 9:16 window of a trailer cut ('' = the plain centred crop). Never raises."""
+    v = cut.visual
+    try:
+        from . import smart_crop
+        w, h = v.width, v.height
+        if v.crop:                                          # the picture inside the letterbox bars
+            cw, ch = (int(n) for n in v.crop.split(":")[:2])
+            w, h = cw, ch
+        plan = smart_crop.plan_video_crop(cfg, v.path, cut.start, cut.frames / FPS, w, h, v.crop)
+    except Exception as exc:
+        log.info("media-job: smart crop skipped (%s)", type(exc).__name__)
+        return ""
+    cut.crop = plan.method if plan else "center"
+    return plan.vf if plan else ""
+
+
+def _smart_still_crop(cfg: Config, cut: Cut):
+    try:
+        from . import smart_crop
+        plan = smart_crop.plan_still_crop(cfg, cut.visual.path)
+    except Exception as exc:
+        log.info("media-job: smart crop skipped (%s)", type(exc).__name__)
+        plan = None
+    cut.crop = plan.method if plan else "center"
+    return plan
 
 
 def build_cuts(cfg: Config, cuts: list[Cut], work: Path, stills: list[Visual]) -> Path:
@@ -590,7 +989,7 @@ def build_cuts(cfg: Config, cuts: list[Cut], work: Path, stills: list[Visual]) -
                 raise
             log.warning("media-job: cut %d from %s failed (%s); using a still instead", i, cut.visual.path.name,
                         str(exc)[:100])
-            cut.visual, cut.motion = stills[i % len(stills)], i % 4
+            cut.visual, cut.motion = stills[i % len(stills)], (cut.motion + 3 * i) % len(MOTIONS)
             render_cut(cfg, cut, seg)
         cut.path = seg
         lines.append(f"file '{seg.name}'")
@@ -640,7 +1039,7 @@ def export_args(cuts_mp4: Path, audio: Path, ass: Path, total: float, name: str)
     graph = (f"[0:v]scale={W}:{H}:flags=lanczos,ass=filename='{_fp(ass)}':fontsdir='{_fp(Path(FONT_DIRS))}',"
              "setsar=1,format=yuv420p[v]")
     return ["-an", "-i", cuts_mp4, "-i", audio, "-filter_complex", graph, "-map", "[v]", "-map", "1:a:0",
-            "-c:v", name, *ENCODER_ARGS[name], "-pix_fmt", "yuv420p", "-r", str(FPS), "-g", "60",
+            "-c:v", name, *(X264_ARGS if name == "libx264" else ENCODER_ARGS[name]), "-pix_fmt", "yuv420p", "-r", str(FPS), "-g", "60",
             "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", f"{total:.3f}",
             "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact",
@@ -655,7 +1054,8 @@ def encode(cfg: Config, cuts_mp4: Path, audio: Path, ass: Path, total: float, ou
     if remote:
         try:
             from . import runpod_helper
-            runpod_helper.render(cfg, export_args(cuts_mp4, audio, ass, total, enc), enc, ass, total, tmp)
+            hw = enc if enc != "libx264" else "h264_nvenc"      # the Pod's worker encodes with NVENC only
+            runpod_helper.render(cfg, export_args(cuts_mp4, audio, ass, total, hw), hw, ass, total, tmp)
             tmp.replace(out)
             return "runpod"
         except Exception as exc:
@@ -832,7 +1232,8 @@ def used_sources(job: dict, plan: dict, assets: Path) -> list[dict]:
             outlet, kind = "TMDB", "still"
         else:
             outlet, kind = urllib.parse.urlparse(url).netloc.replace("www.", ""), "other"
-        out.append({"number": n, "url": url, "link": link, "kind": kind, "outlet": outlet})
+        declared = ((job.get("source_meta") or [{}] * n)[n - 1] or {}).get("kind", "")
+        out.append({"number": n, "url": url, "link": link, "kind": declared or kind, "outlet": outlet})
     return out
 
 
@@ -1013,7 +1414,8 @@ class Result:
     notes: dict = field(default_factory=dict)
 
 
-def run_job(cfg: Config, job_dir: Path, voice_mode: str = "auto", remote: bool = False) -> Result:
+def run_job(cfg: Config, job_dir: Path, voice_mode: str = "auto", remote: bool = False,
+            ledger: BatchLedger | None = None) -> Result:
     """Render one job folder. `voice_mode`: 'auto' (the owner's cloned voice when set up, else edge-tts), 'clone', 'edge'.
     `remote`: try the Pod's NVENC worker for the final encode (the caller started the Pod, see pod())."""
     job_dir = job_dir.resolve()
@@ -1022,9 +1424,22 @@ def run_job(cfg: Config, job_dir: Path, voice_mode: str = "auto", remote: bool =
     res = Result(slug, False)
     work = job_dir / "_work"
     try:
+        badge, why = enforce_badge(job)
+        if why:
+            log.warning("media-job: %s: badge %s -> %s (%s)", slug, job["badge"], badge, why)
+            res.notes["badge_changed"] = why
+        job["badge"] = badge
         log.info("media-job: %s: gathering sources", slug)
-        gather_assets(job, job_dir / "assets")
+        gather_assets(job, job_dir / "assets", ledger)
         visuals = load_visuals(cfg, job_dir / "assets")
+        for v in visuals:                                  # NN_* files belong to job source NN
+            n = int(v.path.name[:2]) if v.path.name[:2].isdigit() else 0
+            if 1 <= n <= len(job["sources"]):
+                v.source = job["sources"][n - 1]
+                info = (job.get("source_meta") or [{}] * n)[n - 1]
+                v.label = info.get("kind", "")
+                if info.get("start") is not None or info.get("end") is not None:
+                    v.span = (info.get("start"), info.get("end"))
         res.notes["videos"] = sum(v.kind == "video" for v in visuals)
         res.notes["stills"] = sum(v.kind == "still" for v in visuals)
 
@@ -1037,17 +1452,18 @@ def run_job(cfg: Config, job_dir: Path, voice_mode: str = "auto", remote: bool =
             raise JobError(f"the Short would be {total:.1f}s; it must stay under {MAX_SECONDS:g}s")
         mix = work / "mix.wav"
         track = mix_audio(cfg, voice_wav, total, slug, mix)
+        res.notes["mix_trim_db"] = trim_mix(cfg, mix)
         res.notes["voice"], res.notes["music"] = voice, (track or {}).get("title", "none")
 
         frames = plan_frames(total)
-        cuts = plan_cuts(visuals, frames, seed=sum(map(ord, slug)))
+        cuts = plan_cuts(visuals, frames, seed=sum(map(ord, slug)), ledger=ledger)
         log.info("media-job: %s: %d cuts of %.2f-%.2fs over %d source file(s)", slug, len(cuts), min(frames) / FPS,
                  max(frames) / FPS, len({id(c.visual) for c in cuts}))
         cuts_mp4 = build_cuts(cfg, cuts, work / "cuts", [v for v in visuals if v.kind == "still"])
         (job_dir / "plan.json").write_text(json.dumps({
-            "duration": total, "voice": voice, "words": words,
+            "duration": total, "voice": voice, "words": words, "badge": badge,
             "music": ({"file": track.get("file"), "title": track.get("title")} if track else None),
-            "cuts": [{"file": c.visual.path.name, "kind": c.visual.kind, "start": c.start, "motion": c.motion,
+            "cuts": [{"file": c.visual.path.name, "kind": c.visual.kind, "start": c.start, "motion": c.motion, "crop": c.crop, "source_kind": c.visual.label,
                       "seconds": round(c.frames / FPS, 3)} for c in cuts]}, indent=1), encoding="utf-8")
         res.notes["cuts"] = [round(c.frames / FPS, 2) for c in cuts]
 
