@@ -3,6 +3,7 @@ checks. No network, no ffmpeg renders, no edge-tts."""
 import json
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -154,7 +155,7 @@ class Sources(unittest.TestCase):
             calls.append(("yt", number))
             raise JobError("unavailable")
 
-        def tmdb(url, assets, number):
+        def tmdb(url, assets, number, ledger=None):
             calls.append(("tmdb", number))
             return 3
 
@@ -164,7 +165,7 @@ class Sources(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(media_job, "_fetch_youtube", youtube), \
                 mock.patch.object(media_job, "_fetch_tmdb", tmdb):
             media_job.gather_assets(job, Path(tmp) / "assets")
-        self.assertEqual(calls, [("yt", 1), ("yt", 2), ("tmdb", 3)])      # the unsupported host was skipped too
+        self.assertEqual(calls, [("yt", 1), ("yt", 2), ("tmdb", 3), ("yt", 4)])      # an article page is tried with yt-dlp, and skipped when it fails
 
     def test_a_source_that_already_has_files_is_not_fetched_again(self):
         job = {"slug": "s", "sources": ["https://www.youtube.com/watch?v=x"]}
@@ -527,3 +528,253 @@ class Metadata(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TmdbSearch(unittest.TestCase):
+    def test_a_search_link_resolves_to_the_first_film(self):
+        with mock.patch.object(media_job, "get_env_key", return_value="k"),                 mock.patch("clipper.movie_media._tmdb", return_value={"results": [{"id": 77}, {"id": 5}]}) as t:
+            self.assertEqual(media_job._tmdb_search("https://www.themoviedb.org/search?query=The%20Odyssey%202026"), "77")
+        self.assertEqual(t.call_args[0][1], {"query": "The Odyssey 2026"})
+
+    def test_no_key_or_no_result_is_none(self):
+        with mock.patch.object(media_job, "get_env_key", return_value=""):
+            self.assertIsNone(media_job._tmdb_search("https://www.themoviedb.org/search?query=x"))
+        with mock.patch.object(media_job, "get_env_key", return_value="k"),                 mock.patch("clipper.movie_media._tmdb", return_value={"results": []}):
+            self.assertIsNone(media_job._tmdb_search("https://www.themoviedb.org/search?query=x"))
+
+    def test_libx264_export_uses_the_requested_settings(self):
+        args = media_job.export_args(Path("c.mp4"), Path("a.wav"), Path("c.ass"), 40.0, "libx264")
+        i = args.index("-c:v")
+        self.assertEqual(args[i + 1:i + 10], ["libx264", "-preset", "slow", "-crf", "18", "-maxrate", "10M", "-bufsize", "20M"])
+
+
+class LoudnessTrim(unittest.TestCase):
+    def test_gain_brings_the_mix_to_minus_14(self):
+        self.assertEqual(media_job.trim_gain(-15.8), 1.8)
+        self.assertEqual(media_job.trim_gain(-12.0), -2.0)
+
+    def test_close_unmeasurable_or_wild_values_are_left_alone(self):
+        self.assertEqual(media_job.trim_gain(-14.2), 0.0)
+        self.assertEqual(media_job.trim_gain(None), 0.0)
+        self.assertEqual(media_job.trim_gain(-70.0), 0.0)
+
+    def test_gain_is_capped_at_6_db(self):
+        self.assertEqual(media_job.trim_gain(-30.0), 6.0)
+
+
+class BadgeRule(unittest.TestCase):
+    TODAY = date(2026, 12, 13)
+
+    def job(self, badge="TRAILER BREAKDOWN"):
+        return {"badge": badge, "sources": []}
+
+    def test_an_upcoming_film_keeps_the_badge(self):
+        self.assertEqual(media_job.enforce_badge(self.job(), self.TODAY, [("Doomsday", "2026-12-18")]), ("TRAILER BREAKDOWN", ""))
+
+    def test_released_today_or_earlier_loses_it(self):
+        for released in ("2026-12-13", "2024-03-01"):
+            badge, why = media_job.enforce_badge(self.job(), self.TODAY, [("Film", released)])
+            self.assertEqual(badge, "CINEMA SPARK")
+            self.assertIn("not after", why)
+
+    def test_unknown_dates_cannot_prove_it(self):
+        self.assertEqual(media_job.enforce_badge(self.job(), self.TODAY, [])[0], "CINEMA SPARK")
+        self.assertEqual(media_job.enforce_badge(self.job(), self.TODAY, [("Film", "")])[0], "CINEMA SPARK")
+
+    def test_one_released_film_among_upcoming_ones_is_enough_to_lose_it(self):
+        rows = [("New", "2027-01-01"), ("Old", "2020-01-01")]
+        self.assertEqual(media_job.enforce_badge(self.job(), self.TODAY, rows)[0], "CINEMA SPARK")
+
+    def test_other_badges_are_not_touched(self):
+        self.assertEqual(media_job.enforce_badge(self.job("CINEMA SPARK"), self.TODAY, []), ("CINEMA SPARK", ""))
+
+    def test_category_is_the_bucket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "job.json").write_text(json.dumps({"slug": "a", "badge": "X", "script": "Hi.",
+                                                         "category": "trailer_breakdown"}), encoding="utf-8")
+            self.assertEqual(media_job.load_job(Path(tmp))["bucket"], "trailer_poster_breakdown")
+
+
+class BatchVariety(unittest.TestCase):
+    def vis(self, name, kind, dur=0.0, source=""):
+        return media_job.Visual(Path(name), kind, dur, None, "", source)
+
+    def test_video_key_ignores_how_the_link_is_written(self):
+        keys = {media_job.video_key(u) for u in ("https://www.youtube.com/watch?v=abc&t=20s", "https://youtu.be/abc",
+                                                  "https://www.youtube.com/watch?v=abc")}
+        self.assertEqual(keys, {"yt:abc"})
+
+    def test_a_second_job_cuts_other_parts_of_the_same_trailer(self):
+        ledger = media_job.BatchLedger()
+        frames = [90] * 8
+        v = self.vis("01_t.mp4", "video", 150.0, "https://youtu.be/abc")
+        first = media_job.plan_cuts([v], frames, 1, ledger)
+        second = media_job.plan_cuts([self.vis("01_t.mp4", "video", 150.0, "https://youtu.be/abc")], frames, 2, ledger)
+        a = [(c.start, c.start + 3) for c in first]
+        for c in second:
+            self.assertEqual(sum(max(0, min(c.start + 3, y) - max(c.start, x)) for x, y in a), 0, c.start)
+
+    def test_spots_do_not_overlap_each_other_within_a_job(self):
+        ledger = media_job.BatchLedger()
+        cuts = media_job.plan_cuts([self.vis("01_t.mp4", "video", 150.0, "https://youtu.be/abc")], [90] * 8, 1, ledger)
+        starts = sorted(c.start for c in cuts)
+        self.assertTrue(all(b - a >= 3 - 1e-6 for a, b in zip(starts, starts[1:])))
+
+    def test_a_used_up_video_still_plans(self):
+        ledger = media_job.BatchLedger()
+        v = lambda: self.vis("01_t.mp4", "video", 30.0, "https://youtu.be/abc")
+        for seed in range(3):
+            self.assertEqual(len(media_job.plan_cuts([v()], [90] * 8, seed, ledger)), 8)
+
+    def test_neighbouring_still_cuts_move_differently_and_use_all_eight(self):
+        cuts = [media_job.Cut(self.vis("01_a.jpg", "still")) for _ in range(8)]
+        media_job.assign_motions(cuts)
+        moves = [c.motion for c in cuts]
+        self.assertEqual(sorted(moves), list(range(8)))
+        self.assertTrue(all(a != b for a, b in zip(moves, moves[1:])))
+
+    def test_the_next_job_starts_its_rotation_elsewhere(self):
+        ledger = media_job.BatchLedger()
+        stills = [self.vis(f"01_{i}.jpg", "still") for i in range(6)]
+        a = media_job.plan_cuts(stills, [90] * 6, 0, ledger)
+        b = media_job.plan_cuts(stills, [90] * 6, 0, ledger)
+        self.assertNotEqual([c.motion for c in a], [c.motion for c in b])
+
+    def test_used_backdrops_go_last_and_a_taken_pick_is_replaced(self):
+        rows = [{"file_path": f"/f{i}.jpg", "vote_average": 10 - i, "width": 2000} for i in range(6)]
+        ledger = media_job.BatchLedger(stills={"f0.jpg", "f1.jpg"})
+        with mock.patch.object(media_job, "get_env_key", return_value="k"), \
+                mock.patch("clipper.movie_media._tmdb", return_value={"backdrops": rows}):
+            plain = media_job._tmdb_backdrops("https://www.themoviedb.org/movie/5-x/images/backdrops", ledger)
+            picked = media_job._tmdb_backdrops("https://www.themoviedb.org/movie/5-x/images/backdrops#pick=0,2", ledger)
+        self.assertEqual([u.rsplit("/", 1)[-1] for u in plain][:4], ["f2.jpg", "f3.jpg", "f4.jpg", "f5.jpg"])
+        self.assertEqual([u.rsplit("/", 1)[-1] for u in picked], ["f2.jpg", "f3.jpg"])
+        self.assertTrue({2, 3} <= ledger.picks["5"])        # the positions that were really handed out are recorded
+
+
+class ReuseDownload(unittest.TestCase):
+    def test_a_refused_download_reuses_the_same_video_from_a_sibling_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a" / "assets").mkdir(parents=True)
+            (root / "b" / "assets").mkdir(parents=True)
+            (root / "a" / "job.json").write_text(json.dumps({"sources": ["https://www.youtube.com/watch?v=zzz&t=5s"]}), encoding="utf-8")
+            (root / "a" / "assets" / "01_trailer.mp4").write_bytes(b"0" * 30000)
+            (root / "a" / "assets" / "01_trailer.credit.txt").write_text("Studio | x", encoding="utf-8")
+            (root / "b" / "job.json").write_text("{}", encoding="utf-8")
+            self.assertTrue(media_job.reuse_downloaded("https://youtu.be/zzz", root / "b" / "assets", 2))
+            self.assertTrue((root / "b" / "assets" / "02_trailer.mp4").is_file())
+            self.assertTrue((root / "b" / "assets" / "02_trailer.credit.txt").is_file())
+            self.assertFalse(media_job.reuse_downloaded("https://youtu.be/other", root / "b" / "assets", 3))
+
+
+class OneRotation(unittest.TestCase):
+    def test_jobs_of_a_batch_continue_the_same_rotation(self):
+        ledger = media_job.BatchLedger()
+        make = lambda: [media_job.Visual(Path(f"01_{i}.jpg"), "still", 0.0, None, "", "") for i in range(4)]
+        a = media_job.plan_cuts(make(), [90] * 4, 7, ledger)
+        b = media_job.plan_cuts(make(), [90] * 4, 7, ledger)
+        seq = [c.motion for c in a + b]
+        self.assertEqual(len(set(seq)), 8)                 # eight cuts over two jobs: eight different moves
+
+
+class SourceVariety(unittest.TestCase):
+    def test_sources_may_be_links_or_objects(self):
+        urls, meta = media_job.normalize_sources([
+            "https://youtu.be/a",
+            {"url": "https://youtu.be/b", "kind": "TV Spot", "mirrors": ["https://example.com/b.mp4"], "start": 5, "end": "40"},
+            {"url": "https://example.com/x", "kind": "weird", "mirrors": "https://m.example/x"},
+            {"kind": "teaser"}, 7])
+        self.assertEqual(urls[:3], ["https://youtu.be/a", "https://youtu.be/b", "https://example.com/x"])
+        self.assertEqual(meta[0], {"kind": "", "mirrors": [], "start": None, "end": None})
+        self.assertEqual(meta[1], {"kind": "tv_spot", "mirrors": ["https://example.com/b.mp4"], "start": 5.0, "end": 40.0})
+        self.assertEqual(meta[2]["kind"], "")
+        self.assertEqual(meta[2]["mirrors"], ["https://m.example/x"])
+        self.assertEqual(len(urls), len(meta))
+
+    def test_a_mirror_is_tried_when_the_first_link_fails(self):
+        tried = []
+
+        def fetch(url, assets, number, ledger):
+            tried.append(url)
+            if "bad" in url:
+                raise JobError("nope")
+        job = {"slug": "s", "sources": ["https://bad.example/1"], "source_meta": [{"mirrors": ["https://bad.example/2", "https://good.example/3"]}]}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(media_job, "_fetch_one", fetch):
+            media_job.gather_assets(job, Path(tmp) / "a")
+        self.assertEqual(tried, ["https://bad.example/1", "https://bad.example/2", "https://good.example/3"])
+
+    def test_every_link_failing_is_skipped_not_fatal(self):
+        job = {"slug": "s", "sources": ["https://bad.example/1"], "source_meta": [{"mirrors": ["https://bad.example/2"]}]}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(media_job, "_fetch_one", side_effect=JobError("no")):
+            media_job.gather_assets(job, Path(tmp) / "a")
+
+    def test_links_are_routed_by_what_they_are(self):
+        with mock.patch.object(media_job, "_fetch_youtube") as yt, mock.patch.object(media_job, "_fetch_tmdb") as tm, \
+                mock.patch.object(media_job, "_fetch_direct", return_value=False) as dr:
+            media_job._fetch_one("https://www.themoviedb.org/movie/1", Path("a"), 1, None)
+            media_job._fetch_one("https://youtu.be/x", Path("a"), 2, None)
+            media_job._fetch_one("https://press.example/page", Path("a"), 3, None)      # not a file: yt-dlp tries the page
+        self.assertEqual((tm.call_count, yt.call_count, dr.call_count), (1, 2, 1))
+        with mock.patch.object(media_job, "_fetch_youtube") as yt, mock.patch.object(media_job, "_download", return_value=True) as dl, \
+                tempfile.TemporaryDirectory() as tmp:
+            media_job._fetch_one("https://cdn.example/poster.jpg", Path(tmp), 4, None)
+            self.assertEqual(yt.call_count, 0)
+            self.assertTrue(dl.called)
+            self.assertTrue((Path(tmp) / "04_image.credit.txt").is_file())
+
+    def test_a_span_limits_where_a_video_is_cut(self):
+        v = Visual(Path("01_t.mp4"), "video", 200.0, None, "", "https://youtu.be/a", 1920, 1080, "trailer", (60.0, 90.0))
+        cuts = plan_cuts([v], [90] * 8, 1)
+        self.assertTrue(all(60 <= c.start <= 90 for c in cuts), [c.start for c in cuts])
+
+    def test_the_kind_reaches_the_plan_and_the_credit_list(self):
+        job = {"slug": "s", "sources": ["https://youtu.be/a"], "source_meta": [{"kind": "featurette"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = media_job.used_sources(job, {"cuts": [{"file": "01_trailer.mp4"}]}, Path(tmp))
+        self.assertEqual(out[0]["kind"], "featurette")
+
+
+class TmdbPools(unittest.TestCase):
+    URL = "https://www.themoviedb.org/movie/5-x/images/backdrops"
+
+    def rows(self, n, prefix, width, votes=10):
+        return [{"file_path": f"/{prefix}{i}.jpg", "vote_average": votes - i, "width": width} for i in range(n)]
+
+    def call(self, url, data, ledger=None):
+        with mock.patch.object(media_job, "get_env_key", return_value="k"), mock.patch("clipper.movie_media._tmdb", return_value=data):
+            return [u.rsplit("/", 1)[-1] for u in media_job._tmdb_backdrops(url, ledger)]
+
+    def test_pool_all_adds_posters_after_the_backdrops(self):
+        data = {"backdrops": self.rows(3, "b", 2000), "posters": self.rows(3, "p", 2000)}
+        names = self.call(self.URL + "#pool=all&take=6", data)
+        self.assertEqual(sorted(names[:6]), ["b0.jpg", "b1.jpg", "b2.jpg", "p0.jpg", "p1.jpg", "p2.jpg"])
+
+    def test_pick_indexes_the_combined_list(self):
+        data = {"backdrops": self.rows(3, "b", 2000), "posters": self.rows(3, "p", 2000)}
+        self.assertEqual(self.call(self.URL + "#pick=4,0&pool=backdrops+posters", data), ["p1.jpg", "b0.jpg"])
+
+    def test_smaller_backdrops_join_when_there_are_too_few_large_ones(self):
+        data = {"backdrops": self.rows(2, "big", 2000) + self.rows(4, "mid", 1400), "posters": []}
+        names = self.call(self.URL, data)
+        self.assertTrue({"big0.jpg", "mid0.jpg"} <= set(names))
+
+    def test_posters_are_a_last_resort_for_a_film_with_almost_no_backdrops(self):
+        data = {"backdrops": self.rows(1, "b", 2000), "posters": self.rows(3, "p", 2000)}
+        self.assertTrue(any(n.startswith("p") for n in self.call(self.URL, data)))
+
+    def test_take_and_tv_links(self):
+        data = {"backdrops": self.rows(12, "b", 2000)}
+        with mock.patch.object(media_job, "_download", return_value=True) as dl, \
+                mock.patch.object(media_job, "_tmdb_backdrops", return_value=[f"https://x/{i}.jpg" for i in range(12)]), \
+                tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(media_job._fetch_tmdb(self.URL + "#take=9", Path(tmp), 3), 9)
+        with mock.patch.object(media_job, "get_env_key", return_value="k"), mock.patch("clipper.movie_media._tmdb", return_value=data) as t:
+            media_job._tmdb_backdrops("https://www.themoviedb.org/tv/77-show/images/backdrops")
+        self.assertTrue(t.call_args[0][0].startswith("/tv/77/images"))
+
+    def test_used_images_go_last_across_pools(self):
+        data = {"backdrops": self.rows(4, "b", 2000), "posters": []}
+        ledger = media_job.BatchLedger(stills={"b0.jpg", "b1.jpg"})
+        names = self.call(self.URL + "#take=2", data, ledger)
+        self.assertEqual(names[:2], ["b2.jpg", "b3.jpg"])
