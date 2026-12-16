@@ -797,17 +797,38 @@ def _read_wav(path: Path):
         return np.frombuffer(f.readframes(f.getnframes()), np.int16), f.getframerate()
 
 
-def _lead_removed(raw: Path, trimmed_len: int, rate: int) -> float:
+FLOOR_MARGIN_DB = 12                         # trim what is within this much of the take's own noise floor...
+SPEECH_GUARD_DB = 30                         # ...but never anything closer than this to the take's loudest sample
+
+
+def silence_threshold(raw: Path) -> float:
+    """The dB level under which the ends of this take count as silence. A clean take (edge-tts) gets SILENCE_DB; a take
+    with hiss or room tone (the cloned voice) gets a level just above its measured noise floor."""
+    import numpy as np
+    data, rate = _read_wav(raw)
+    win = max(rate // 50, 1)                                    # 20 ms windows
+    n = len(data) // win
+    if n < 5:
+        return float(SILENCE_DB)
+    peaks = np.abs(data[:n * win].astype(np.int32)).reshape(n, win).max(axis=1)
+    db = 20 * np.log10(np.maximum(peaks, 1) / 32767)
+    floor = float(np.percentile(db, 10))
+    ceiling = float(db.max()) - SPEECH_GUARD_DB
+    return round(max(float(SILENCE_DB), min(floor + FLOOR_MARGIN_DB, ceiling)), 1)
+
+
+def _lead_removed(raw: Path, threshold_db: float) -> float:
     """Seconds silenceremove cut from the front of `raw` (found by matching the trimmed take's first loud sample)."""
     import numpy as np
     data, r = _read_wav(raw)
-    thr = 10 ** (SILENCE_DB / 20) * 32767
+    thr = 10 ** (threshold_db / 20) * 32767
     loud = np.flatnonzero(np.abs(data.astype(np.int32)) > thr)
     return float(loud[0]) / r if len(loud) else 0.0
 
 
-SILENCE_CHAIN = (f"silenceremove=start_periods=1:start_threshold={SILENCE_DB}dB:start_silence=0:detection=peak,areverse,"
-                 f"silenceremove=start_periods=1:start_threshold={SILENCE_DB}dB:start_silence=0:detection=peak,areverse")
+def silence_chain(threshold_db: float) -> str:
+    one = f"silenceremove=start_periods=1:start_threshold={threshold_db:g}dB:start_silence=0:detection=peak,areverse"
+    return f"{one},{one}"
 
 
 CLONED = "cloned voice"
@@ -873,11 +894,13 @@ def _build_voice(cfg: Config, script: str, work: Path, ref: Path | None) -> tupl
         else:
             voice, bounds = speak(cfg, text, mp3, voice)
         _ffmpeg(cfg, ["-i", mp3, "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", raw], timeout=120)
-        _ffmpeg(cfg, ["-i", raw, "-af", SILENCE_CHAIN, "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", trimmed], timeout=120)
+        threshold = silence_threshold(raw)
+        _ffmpeg(cfg, ["-i", raw, "-af", silence_chain(threshold), "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", trimmed],
+                timeout=120)
         data, rate = _read_wav(trimmed)
         if len(data) < rate * 0.3:
             raise JobError(f"sentence {i} came out empty after trimming")
-        lead = _lead_removed(raw, len(data), rate)
+        lead = _lead_removed(raw, threshold)
         dur = len(data) / rate
         if bounds:
             for a, b, w in bounds:

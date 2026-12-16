@@ -163,6 +163,56 @@ class LoopEnding(unittest.TestCase):
             self.assertLess(seen[0] - spoken, 1 / media_job.FPS + 0.001)
 
 
+class VoiceTrim(unittest.TestCase):
+    RATE = 48000
+
+    def take(self, tmp, noise_db):
+        """0.3 s of noise (or digital silence), 1 s of loud tone, 0.3 s of noise again."""
+        import wave
+        rs = np.random.RandomState(7)
+        n = int(1.6 * self.RATE)
+        x = np.zeros(n) if noise_db is None else rs.uniform(-1, 1, n) * 10 ** (noise_db / 20)
+        a, b = int(0.3 * self.RATE), int(1.3 * self.RATE)
+        x[a:b] += 0.8 * np.sin(2 * np.pi * 220 * np.arange(b - a) / self.RATE + np.pi / 2)
+        path = Path(tmp) / "raw.wav"
+        with wave.open(str(path), "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(self.RATE)
+            f.writeframes((x * 32767).astype(np.int16).tobytes())
+        return path
+
+    def test_a_clean_take_keeps_the_fixed_threshold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(media_job.silence_threshold(self.take(tmp, None)), -50)
+
+    def test_a_noisy_take_gets_a_threshold_above_its_noise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            threshold = media_job.silence_threshold(self.take(tmp, -46))
+        self.assertGreater(threshold, -46)
+        self.assertLess(threshold, -30)
+
+    def test_the_threshold_never_comes_close_to_speech(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertLess(media_job.silence_threshold(self.take(tmp, -20)), -30)
+
+    def test_the_word_offset_is_where_speech_starts_not_where_noise_does(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = self.take(tmp, -46)
+            self.assertLess(media_job._lead_removed(raw, -50), 0.02)                     # the bug
+            self.assertAlmostEqual(media_job._lead_removed(raw, media_job.silence_threshold(raw)), 0.3, delta=0.02)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_ffmpeg_trims_the_noise_from_both_ends(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw, out = self.take(tmp, -46), Path(tmp) / "trimmed.wav"
+            chain = media_job.silence_chain(media_job.silence_threshold(raw))
+            subprocess.run(["ffmpeg", "-v", "error", "-i", str(raw), "-af", chain, "-c:a", "pcm_s16le", str(out)],
+                           check=True, timeout=60)
+            data, rate = media_job._read_wav(out)
+        self.assertAlmostEqual(len(data) / rate, 1.0, delta=0.05)
+
+
 class CaptionsAndPill(unittest.TestCase):
     cfg = SimpleNamespace(raw={})
     words = [[1.0, 1.5, "EARLY"], [1.5, 2.0, "WORDS"], [2.0, 2.6, "HERE."],
