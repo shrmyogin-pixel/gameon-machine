@@ -59,10 +59,20 @@
     }
 )
 
+# A job folder that already exists is left exactly as it is (it may hold edits, renders or a review status).
+$root = Join-Path $PSScriptRoot "media_jobs"
+$created = 0
+$skipped = 0
 foreach ($job in $jobs) {
-    $dir = "media_jobs\$($job.slug)\assets"
-    New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    $job.script | Out-File -FilePath "media_jobs\$($job.slug)\script.txt" -Encoding utf8
-    $job | ConvertTo-Json -Depth 4 | Out-File -FilePath "media_jobs\$($job.slug)\job.json" -Encoding utf8
+    $folder = Join-Path $root $job.slug
+    if (Test-Path -LiteralPath $folder) {
+        Write-Host "skipped (already exists): $($job.slug)" -ForegroundColor Yellow
+        $skipped++
+        continue
+    }
+    New-Item -ItemType Directory -Force -Path (Join-Path $folder "assets") | Out-Null
+    $job.script | Out-File -FilePath (Join-Path $folder "script.txt") -Encoding utf8
+    $job | ConvertTo-Json -Depth 4 | Out-File -FilePath (Join-Path $folder "job.json") -Encoding utf8
+    $created++
 }
-Write-Host "All 6 job directories created in media_jobs\" -ForegroundColor Green
+Write-Host "$created job folder(s) created, $skipped skipped, in $root" -ForegroundColor Green

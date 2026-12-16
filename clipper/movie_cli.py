@@ -90,6 +90,18 @@ def run(cfg: Config, args, log: logging.Logger) -> int:
                         print(f"{Path(folder).name}: FAILED: {exc}")
                         bad += 1
                 return 1 if bad else 0
+            valid = []                                # every job file is read before a paid Pod can be started
+            for folder in folders:
+                try:
+                    media_job.load_job(expand_path(folder))
+                    valid.append(folder)
+                except media_job.JobError as exc:
+                    print(f"{folder}: FAILED: {exc}")
+                    bad += 1
+            if not valid:
+                print("No valid job folder; nothing was started or rendered.")
+                return 1
+            folders = valid
             with media_job.pod(cfg, media_job.wants_pod(cfg, args.runpod, args.voice)) as pod_up:   # one Pod for the whole run
                 ledger = media_job.BatchLedger()      # what earlier jobs of this run used: clips, time ranges, stills
                 for folder in folders:
@@ -106,6 +118,8 @@ def run(cfg: Config, args, log: logging.Logger) -> int:
                           f"{', '.join(sorted(set(res.notes.get('rendered_on', {}).values()))) or '-'}")
                     for name, path in res.files.items():
                         print(f"  {path}")
+                    for warning in res.notes.get("warnings", []):
+                        print(f"  WARNING: {warning}")
                     if res.notes.get("badge_changed"):
                         print(f"  NOTE: badge changed to CINEMA SPARK: {res.notes['badge_changed']}")
                     for problem in res.problems:

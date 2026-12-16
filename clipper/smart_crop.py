@@ -278,6 +278,9 @@ def headroom_y(anchors: list[Anchor], src_h: int, ch: int, headroom: float) -> i
         return 0
     faces = sorted(a for a in ((a.top, a.h) for a in anchors if a.kind == "face"))
     if not faces:
+        bodies = [a.top for a in anchors if a.kind == "person"]
+        if bodies:                                  # no face read, but a body: keep its top in the window
+            return int(min(max((min(bodies) - 0.05) * src_h, 0), spare))
         return spare // 2
     top, height = faces[len(faces) // 2]
     return int(min(max((top - headroom * height) * src_h, 0), spare))
@@ -331,7 +334,11 @@ def _plan(frames: list, times: list[float], src_w: int, src_h: int, s: dict, sti
     y = headroom_y(real, src_h, ch, s["headroom"])
     method = next(k for k in ("face", "person", "motion") if any(a.kind == k for a in real))
     vf = f"crop={cw}:{ch}:x='min(max({x_px},0),iw-ow)':y={y}"
-    return CropPlan(method, vf, {"samples": len(frames), "shots": len(paths), "kinds": sorted({a.kind for a in real})})
+    detail = {"samples": len(frames), "shots": len(paths), "kinds": sorted({a.kind for a in real})}
+    heads = [a.top - s["headroom"] * a.h if a.kind == "face" else a.top - 0.05 for a in real if a.kind != "motion"]
+    if heads:                                        # top of the headroom, as a fraction of the cropped window
+        detail["safe_top"] = min(max((min(heads) * src_h - y) / ch, 0.0), 1.0)
+    return CropPlan(method, vf, detail)
 
 
 def plan_video_crop(cfg, path: Path, start: float, dur: float, src_w: int, src_h: int, lb_crop: str | None) -> CropPlan | None:
@@ -389,6 +396,24 @@ def is_card(gray) -> bool:
     bright = float((gray > 190).mean())
     return (mean < 32 and float(np.median(gray)) < 14 and 0.003 <= bright <= 0.10
             and dark.size > 0 and float(dark.std()) < 5.0)
+
+
+BANNER_ASPECT = 2.2          # wider than this leaves under a quarter of the picture in a 9:16 window
+
+
+def still_problem(path: Path) -> str:
+    """'banner' for a very wide image, 'card' for a logo / title card, '' for a usable picture. Never raises."""
+    try:
+        import numpy as np
+        from PIL import Image
+        with Image.open(path) as im:
+            w, h = im.size
+            if w / h > BANNER_ASPECT:
+                return "banner"
+            small = im.convert("L").resize((SAMPLE_WIDTH, max(2, round(SAMPLE_WIDTH * h / w))))
+        return "card" if is_card(np.asarray(small, dtype=np.uint8)) else ""
+    except Exception:
+        return ""
 
 
 def bumper_guard_on(cfg) -> bool:
