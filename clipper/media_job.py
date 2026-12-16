@@ -611,6 +611,7 @@ class Cut:
     frames: int = 0
     path: Path | None = None
     crop: str = "center"          # how the 9:16 window was placed: face | person | motion | center
+    character: str = ""           # who this cut was matched to (job.json "cast"), if anyone
 
 
 def plan_cuts(visuals: list[Visual], frames: list[int], seed: int, ledger: BatchLedger | None = None,
@@ -1598,13 +1599,25 @@ def run_job(cfg: Config, job_dir: Path, voice_mode: str = "auto", remote: bool =
                 w, h = (int(n) for n in v.crop.split(":")[:2]) if v.crop else (v.width, v.height)
                 return smart_crop.window_is_clean(cfg, v.path, start, length, v.crop, w, h)
         cuts = plan_cuts(visuals, frames, seed=sum(map(ord, slug)), ledger=ledger, guard=guard)
+        from . import media_cast
+        try:
+            cast = media_cast.match(cfg, job, cuts, visuals, words, FPS, ledger, guard, work / "cast")
+        except Exception:
+            log.exception("media-job: %s: character matching failed; keeping the planned cuts", slug)
+            cast = None
+        if job.get("cast"):
+            res.notes["cast"] = ("not checked: the cuts are as planned" if cast is None else
+                                 f"{cast['matched']} of {cast['named']} cuts that name a character show them"
+                                 + (f"; no footage found of {', '.join(cast['missing'])}" if cast["missing"] else "")
+                                 + (f"; INCOMPLETE: {cast['unchecked']} file(s) could not be checked (Claude unavailable),"
+                                    " run the job again" if cast.get("unchecked") else ""))
         log.info("media-job: %s: %d cuts of %.2f-%.2fs over %d source file(s)", slug, len(cuts), min(frames) / FPS,
                  max(frames) / FPS, len({id(c.visual) for c in cuts}))
         cuts_mp4 = build_cuts(cfg, cuts, work / "cuts", [v for v in visuals if v.kind == "still"])
         (job_dir / "plan.json").write_text(json.dumps({
             "duration": total, "voice": voice, "words": words, "badge": badge,
             "music": ({"file": track.get("file"), "title": track.get("title")} if track else None),
-            "cuts": [{"file": c.visual.path.name, "kind": c.visual.kind, "start": c.start, "motion": c.motion, "crop": c.crop, "source_kind": c.visual.label,
+            "cuts": [{"file": c.visual.path.name, "kind": c.visual.kind, "start": c.start, "motion": c.motion, "crop": c.crop, "character": c.character, "source_kind": c.visual.label,
                       "seconds": round(c.frames / FPS, 3)} for c in cuts]}, indent=1), encoding="utf-8")
         res.notes["cuts"] = [round(c.frames / FPS, 2) for c in cuts]
 

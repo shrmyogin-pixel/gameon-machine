@@ -120,6 +120,8 @@ def run(cfg: Config, args, log: logging.Logger) -> int:
                         print(f"  {path}")
                     for warning in res.notes.get("warnings", []):
                         print(f"  WARNING: {warning}")
+                    if res.notes.get("cast"):
+                        print(f"  CHARACTERS: {res.notes['cast']}")
                     if res.notes.get("badge_changed"):
                         print(f"  NOTE: badge changed to CINEMA SPARK: {res.notes['badge_changed']}")
                     for problem in res.problems:
