@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from datetime import date
+import hashlib
 import json
 import logging
 import math
@@ -48,14 +49,15 @@ log = logging.getLogger("clipper")
 FPS = 30
 X264_ARGS = ["-preset", "slow", "-crf", "18", "-maxrate", "10M", "-bufsize", "20M"]   # the local software encode
 GAP = 0.10                                   # seconds between sentences (spec: 0.08-0.12)
-TAIL = 0.3                                   # picture stays a moment after the voice
+LOOP_FADE = 0.03                             # music de-click at the very end; a real fade-out would be heard at the loop
 CUT_MIN, CUT_MAX, CUT_TARGET = 2.5, 3.5, 3.0
 VOICE_LUFS = -14.0
 MUSIC_VOLUME = 0.12                          # linear: the music bed is at 12 % of its own level
 SILENCE_DB = -50
 BADGE_Y = 170                                # top edge of the badge text: below the status bar / Shorts top bar
 CAPTION_Y = round(H * 0.58)                  # 1114: captions are centred at 58 % of the height
-CTA_PILL_Y, CTA_HANDLE_Y = 1330, 1424        # lower than the movie default so the 58 % captions never touch it
+CTA_PILL_Y, CTA_HANDLE_Y = 1330, 1424        # lower than the movie default
+CTA_CAPTION_Y = movie_cta.CAPTION_Y_ABOVE    # captions while the pill is up: a popped two-line caption at 58 % reaches it
 MAX_SECONDS = 58.0
 STILL_MIN_WIDTH = 1280
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v"}
@@ -116,6 +118,29 @@ def normalize_sources(raw) -> tuple[list[str], list[dict]]:
     return urls, meta
 
 
+# ------------------------------------------------------------------ script warnings (they never stop a job)
+MAX_WORDS = 95
+LABELLED = re.compile(r"\b(?:theor(?:y|ies|i[sz]e[sd]?)|rumou?r(?:s|ed)?|leak(?:s|ed)?|reportedly|alleged(?:ly)?|unconfirmed|"
+                      r"speculat\w*|fans (?:think|believe)|what if)\b", re.I)
+SPECULATIVE = re.compile(r"\b(?:might|could (?:be|mean)|may (?:be|have)|probably|apparently|supposedly|secretly|insiders?|"
+                         r"sources (?:say|claim)|word is|set to return|hints? (?:at|that)|teas(?:es|ing) that)\b", re.I)
+
+
+def script_warnings(job: dict) -> list[str]:
+    script = str(job.get("script", ""))
+    out = []
+    words = len(script.split())
+    if words > MAX_WORDS:
+        out.append(f"script is {words} words (over {MAX_WORDS}): the Short will run long")
+    if not LABELLED.search(script):
+        cues = list(dict.fromkeys(m[0].lower() for m in SPECULATIVE.finditer(script)))
+        if "THEORY" in str(job.get("badge", "")).upper():
+            out.append("the badge says THEORY but the script never calls it a theory: check it is not told as fact")
+        elif cues:
+            out.append("possible unlabelled theory or rumor (" + ", ".join(cues[:4]) + "): say it is a theory / rumor, or cut it")
+    return out
+
+
 # ------------------------------------------------------------------ the TRAILER BREAKDOWN rule
 UPCOMING_BADGE, FALLBACK_BADGE = "TRAILER BREAKDOWN", "CINEMA SPARK"
 
@@ -132,12 +157,14 @@ def tmdb_release_dates(job: dict) -> list[tuple[str, str]]:
         m = re.search(r"/movie/(\d+)", url)
         film = m[1] if m else _tmdb_search(url)
         if not film:
+            out.append((url, ""))                     # a film that cannot be looked up is not shown to be upcoming
             continue
         try:
             info = _tmdb(f"/movie/{film}", {})
             out.append((str(info.get("title") or film), str(info.get("release_date") or "")))
         except Exception as exc:
             log.info("media-job: tmdb film %s lookup failed (%s)", film, type(exc).__name__)
+            out.append((film, ""))
     return out
 
 
@@ -175,6 +202,8 @@ class Visual:
     height: int = 0
     label: str = ""               # the source's kind: teaser, trailer, tv_spot, interview, ...
     span: tuple | None = None     # (start, end) seconds of the video the job allows to be cut
+    weak: str = ""                # a still that is a wide banner or a title / logo card: used only when little else exists
+    digest: str = ""              # a still's content hash: the same picture under another job's file name is still the same
 
 
 def video_key(url: str) -> str:
@@ -199,6 +228,7 @@ class BatchLedger:
     stills: set = field(default_factory=set)           # TMDB image file names
     picks: dict = field(default_factory=dict)          # TMDB film id -> {positions in its ranked backdrop list}
     moves: int = 0
+    shown: set = field(default_factory=set)            # content hashes of stills earlier jobs put on screen
 
     def overlap(self, key: str, start: float, end: float) -> float:
         return sum(max(0.0, min(end, b) - max(start, a)) for a, b in self.ranges.get(key, []))
@@ -538,13 +568,29 @@ def load_visuals(cfg: Config, assets: Path) -> list[Visual]:
                     if im.width < STILL_MIN_WIDTH:
                         continue
                     size = im.size
-                out.append(Visual(p, "still", 0.0, None, credit, "", size[0], size[1]))
+                from . import smart_crop
+                out.append(Visual(p, "still", 0.0, None, credit, "", size[0], size[1], weak=smart_crop.still_problem(p),
+                                  digest=hashlib.sha1(p.read_bytes()).hexdigest()))
         except Exception as exc:
             log.warning("media-job: %s is unusable (%s)", p.name, str(exc)[:80])
     return out
 
 
 # ------------------------------------------------------------------ cut plan
+MIN_STILLS = 3
+
+
+def choose_stills(stills: list[Visual], have_video: bool, ledger: BatchLedger | None) -> list[Visual]:
+    """Clean, unused stills first. Banners / cards and pictures an earlier job of the batch showed are left out, and
+    come back (unused before weak) only as far as needed to reach MIN_STILLS in a job with no video."""
+    shown = ledger.shown if ledger is not None else set()
+    seen = lambda v: bool(v.digest) and v.digest in shown
+    good = [v for v in stills if not v.weak and not seen(v)]
+    rest = sorted((v for v in stills if v.weak or seen(v)), key=lambda v: (bool(v.weak), seen(v)))
+    need = 0 if have_video and good else max(MIN_STILLS - len(good), 0)
+    return good + rest[:need]
+
+
 def plan_frames(total: float) -> list[int]:
     """Frame counts of the cuts: every one between 2.5 and 3.5 s, as even as the total allows."""
     frames = round(total * FPS)
@@ -574,7 +620,7 @@ def plan_cuts(visuals: list[Visual], frames: list[int], seed: int, ledger: Batch
     n = len(frames)
     length = max(frames) / FPS
     videos = [v for v in visuals if v.kind == "video"]
-    stills = [v for v in visuals if v.kind == "still"]
+    stills = choose_stills([v for v in visuals if v.kind == "still"], bool(videos), ledger)
     groups: dict[str, list[Visual]] = {}
     for v in stills:                                           # alternate between the source films / pages
         groups.setdefault(v.path.name[:2], []).append(v)
@@ -631,7 +677,10 @@ def plan_cuts(visuals: list[Visual], frames: list[int], seed: int, ledger: Batch
             if ledger is not None and v.source:
                 starts = distinct_starts(starts, a, a + span, length, ledger, video_key(v.source))
             if guard is not None:
-                starts = clean_starts(starts, a, a + span, length, v, guard)
+                taken = None
+                if ledger is not None and v.source:
+                    taken = lambda t, key=video_key(v.source): ledger.overlap(key, t, t + length)
+                starts = clean_starts(starts, a, a + span, length, v, guard, taken)
             slots[id(v)] = [Cut(v, start=round(s, 2)) for s in starts]
         else:
             slots[id(v)] = [Cut(v) for j in range(k)]
@@ -645,16 +694,18 @@ def plan_cuts(visuals: list[Visual], frames: list[int], seed: int, ledger: Batch
         raise JobError(f"cut plan has {len(cuts)} cuts for {len(frames)} slots")
     for cut, f in zip(cuts, frames):
         cut.frames = f
-    used = assign_motions(cuts, base=3 * ledger.moves if ledger else seed)   # a batch walks one rotation across its jobs
+    # a batch walks one rotation across its jobs, shifted a step each full turn so no job replays the first one's moves
+    used = assign_motions(cuts, base=3 * ledger.moves + ledger.moves // len(MOTIONS) if ledger else seed)
     if ledger is not None:
         ledger.moves += used
+        ledger.shown |= {c.visual.digest for c in cuts if c.visual.digest}
         for cut in cuts:
             if cut.visual.kind == "video" and cut.visual.source:
                 ledger.use_range(video_key(cut.visual.source), cut.start, cut.start + cut.frames / FPS)
     return cuts
 
 
-def clean_starts(starts: list[float], lo: float, hi: float, length: float, v: Visual, guard) -> list[float]:
+def clean_starts(starts: list[float], lo: float, hi: float, length: float, v: Visual, guard, taken=None) -> list[float]:
     """Move any start whose window shows a logo / bumper / title card (guard(v, start, length) is False) to the nearest
     window of [lo, hi] (1 s grid) that does not, keeping the windows of this video apart. When no clean window exists the
     wanted start stays: a guard never fails a job."""
@@ -663,7 +714,7 @@ def clean_starts(starts: list[float], lo: float, hi: float, length: float, v: Vi
     for want in starts:
         pick = want
         if not guard(v, want, length):
-            for cand in sorted(grid, key=lambda t: abs(t - want)):
+            for cand in sorted(grid, key=lambda t: (taken(t) if taken else 0.0, abs(t - want))):
                 if all(abs(cand - o) >= length for o in out) and guard(v, cand, length):
                     pick = cand
                     break
@@ -915,9 +966,9 @@ def mix_audio(cfg: Config, voice: Path, total: float, slug: str, out: Path) -> d
         off = music.start_offset(probe_duration(cfg, track["path"]), total, slug)
     except Exception:
         off = 0.0
-    fade_out = max(total - 1.5, 0.5)
+    fade_out = max(total - LOOP_FADE, 0.0)
     graph = (voice_chain + f";[1:a]aresample=48000,aformat=channel_layouts=stereo,volume={MUSIC_VOLUME},"
-             f"afade=t=in:st=0:d=0.5,afade=t=out:st={fade_out:.2f}:d=1.5[m];"
+             f"afade=t=in:st=0:d=0.5,afade=t=out:st={fade_out:.3f}:d={LOOP_FADE}[m];"
              f"[v][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=disabled[a]")
     _ffmpeg(cfg, ["-i", voice, "-stream_loop", "-1", "-ss", f"{off}", "-i", track["path"], "-filter_complex", graph,
                   "-map", "[a]", "-t", f"{total:.3f}", "-ar", "48000", "-c:a", "pcm_s16le", out], timeout=300)
@@ -957,11 +1008,22 @@ def render_cut(cfg: Config, cut: Cut, out: Path) -> None:
     if v.kind == "video":
         crop = f"crop={v.crop}," if v.crop else ""
         smart = _smart_video_crop(cfg, cut)
-        vf = f"{crop}{smart + ',' if smart else ''}{FILL},fps={FPS},tpad=stop_mode=clone:stop_duration=2,format=yuv420p"
-        args = ["-ss", f"{cut.start:.2f}", "-i", v.path, "-vf", vf, "-frames:v", str(f)]
+        chain = lambda window: f"{crop}{window}{FILL},fps={FPS},tpad=stop_mode=clone:stop_duration=2,format=yuv420p"
+        args = ["-ss", f"{cut.start:.2f}", "-i", v.path, "-vf", chain(smart + "," if smart else ""), "-frames:v", str(f)]
+        if smart:
+            try:
+                _ffmpeg(cfg, [*args, *SEG_ARGS, "-r", str(FPS), out], timeout=600)
+                return
+            except RenderError as exc:
+                log.warning("media-job: smart crop of %s failed in ffmpeg (%s); using the centre crop", v.path.name, str(exc)[:100])
+                cut.crop = "center"
+                args[args.index("-vf") + 1] = chain("")
     else:
         z, x, y = (m.replace("{F}", str(f)) for m in MOTIONS[cut.motion % len(MOTIONS)])
         plan = _smart_still_crop(cfg, cut)
+        safe = plan.detail.get("safe_top") if plan else None
+        if safe is not None:                                  # zooms and tilts stop short of the headroom above the head
+            y = f"min({y},ih*{safe:.4f})"
         first = (plan.vf if plan else "crop='if(gt(iw/ih,9/16),ih*9/16,iw)':'if(gt(iw/ih,9/16),ih,iw*16/9)'")
         vf = (f"{first},"
               f"scale={W * 2}:{H * 2}:flags=lanczos,zoompan=z='{z}':x='{x}':y='{y}':d={f}:s={W}x{H}:fps={FPS},"
@@ -1041,12 +1103,36 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
 
+def captions_above_pill(events: list[str], pill_from: float) -> list[str]:
+    """Move every caption line that is on screen at or after `pill_from` up to CTA_CAPTION_Y. A line (the run of events
+    with the same words) moves as a whole, so it never jumps between two of its words."""
+    def words(event: str) -> str:
+        return re.sub(r"\{[^}]*\}", "", event.split(",", 9)[9])
+
+    def ends(event: str) -> float:
+        h, m, s = event.split(",", 3)[2].split(":")
+        return int(h) * 3600 + int(m) * 60 + float(s)
+
+    out, i = [], 0
+    while i < len(events):
+        j = i + 1
+        while j < len(events) and words(events[j]) == words(events[i]):
+            j += 1
+        line = events[i:j]
+        if max(map(ends, line)) > pill_from:
+            line = [e.replace(f"\\pos({W // 2},{CAPTION_Y})", f"\\pos({W // 2},{CTA_CAPTION_Y})") for e in line]
+        out += line
+        i = j
+    return out
+
+
 def build_ass(cfg: Config, badge: str, words: list, total: float, subscribe: bool) -> str:
     f = caption_fonts("en")
     lines = [f"Dialogue: 3,{_ass_time(0)},{_ass_time(total)},Badge,,0,0,0,,"
              f"{{\\an8\\pos({W // 2},{BADGE_Y})\\fad(150,0)}}{_ass_text(mask(badge.upper()))}"]
     safe = [[a, b, mask(w)] for a, b, w in words]
-    lines += pop_caption_events(safe, 0.0, total, "en", y=CAPTION_Y, per=3, solid=True)
+    captions = pop_caption_events(safe, 0.0, total, "en", y=CAPTION_Y, per=3, solid=True)
+    lines += captions_above_pill(captions, movie_cta.starts_at(total)) if subscribe else captions
     if subscribe:
         handle = str(cfg.raw.get("movie", {}).get("channel_handle", "@CinemaSparkTV"))
         lines += movie_cta.events(movie_cta.starts_at(total), total, _ass_text(handle), f["head"],
@@ -1423,6 +1509,7 @@ def backfill_metadata(cfg: Config, job_dir: Path) -> dict:
         plan = json.loads((job_dir / "plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise JobError(f"{job['slug']}: no readable plan.json ({exc}); render this job first")
+    job["badge"] = plan.get("badge") or job["badge"]                  # the badge the render was allowed to use
     return write_metadata(cfg, job_dir, job, plan, track_for(cfg, plan, job["slug"]))
 
 
@@ -1451,6 +1538,9 @@ def run_job(cfg: Config, job_dir: Path, voice_mode: str = "auto", remote: bool =
             log.warning("media-job: %s: badge %s -> %s (%s)", slug, job["badge"], badge, why)
             res.notes["badge_changed"] = why
         job["badge"] = badge
+        res.notes["warnings"] = script_warnings(job)
+        for warning in res.notes["warnings"]:
+            log.warning("media-job: %s: %s", slug, warning)
         log.info("media-job: %s: gathering sources", slug)
         gather_assets(job, job_dir / "assets", ledger)
         visuals = load_visuals(cfg, job_dir / "assets")
@@ -1469,7 +1559,7 @@ def run_job(cfg: Config, job_dir: Path, voice_mode: str = "auto", remote: bool =
         joined, words, _dur, voice = build_voice(cfg, job["script"], work / "voice", voice_mode)
         voice_wav = work / "voice.wav"
         loudnorm_voice(cfg, joined, voice_wav)
-        total = round(_dur + TAIL, 3)
+        total = round(math.ceil(_dur * FPS) / FPS, 3)         # ends on the first frame boundary after the last word
         if total >= MAX_SECONDS - 0.5:
             raise JobError(f"the Short would be {total:.1f}s; it must stay under {MAX_SECONDS:g}s")
         mix = work / "mix.wav"
