@@ -286,21 +286,24 @@ def headroom_y(anchors: list[Anchor], src_h: int, ch: int, headroom: float) -> i
     return int(min(max((top - headroom * height) * src_h, 0), spare))
 
 
-def _extract(cfg, path: Path, start: float, dur: float, lb_crop: str | None, src_w: int, src_h: int, fps: float, count: int, timeout: float):
-    """Gray sample frames of the cut (letterbox already cropped, scaled to SAMPLE_WIDTH wide) -> (frames, times)."""
+def _extract(cfg, path: Path, start: float, dur: float, lb_crop: str | None, src_w: int, src_h: int, fps: float, count: int, timeout: float,
+             rgb: bool = False):
+    """Gray (or, with `rgb`, colour) sample frames of the cut (letterbox already cropped, scaled to SAMPLE_WIDTH wide) -> (frames, times)."""
     import numpy as np
     sw = SAMPLE_WIDTH
     sh = max(2, int(round(sw * src_h / src_w / 2)) * 2)
     exe = shutil.which(cfg.ffmpeg) or cfg.ffmpeg
     chain = ([f"crop={lb_crop}"] if lb_crop else []) + [f"fps={fps:.4f}", f"scale={sw}:{sh}:flags=area"]
     cmd = [exe, "-v", "error", "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", str(path), "-an", "-vf", ",".join(chain),
-           "-frames:v", str(count), "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+           "-frames:v", str(count), "-f", "rawvideo", "-pix_fmt", "rgb24" if rgb else "gray", "-"]
     done = subprocess.run(cmd, capture_output=True, timeout=timeout)
     data = done.stdout
-    n = len(data) // (sw * sh)
+    shape = (sh, sw, 3) if rgb else (sh, sw)
+    size = sw * sh * (3 if rgb else 1)
+    n = len(data) // size
     if done.returncode != 0 or n == 0:
         return [], []
-    frames = [np.frombuffer(data, np.uint8, sw * sh, i * sw * sh).reshape(sh, sw).copy() for i in range(n)]
+    frames = [np.frombuffer(data, np.uint8, size, i * size).reshape(shape).copy() for i in range(n)]
     return frames, [i / fps for i in range(n)]
 
 
@@ -410,10 +413,32 @@ def still_problem(path: Path) -> str:
             w, h = im.size
             if w / h > BANNER_ASPECT:
                 return "banner"
-            small = im.convert("L").resize((SAMPLE_WIDTH, max(2, round(SAMPLE_WIDTH * h / w))))
-        return "card" if is_card(np.asarray(small, dtype=np.uint8)) else ""
+            colour = im.convert("RGB").resize((SAMPLE_WIDTH, max(2, round(SAMPLE_WIDTH * h / w))))
+        card = is_card(np.asarray(colour.convert("L"), dtype=np.uint8)) or is_red_card(np.asarray(colour, dtype=np.uint8))
+        return "card" if card else ""
     except Exception:
         return ""
+
+
+RED_LOOKAHEAD = 2.5          # the Marvel intro is a comic-page flip for this long before its red card forms
+
+
+def is_red_card(rgb) -> bool:
+    """True for a studio logo on flat dark red (the Marvel Studios intro, and its fade-out). Red-lit film shots are
+    either much brighter or much more textured in their reds. `rgb` is height x width x 3; letterbox rows are ignored."""
+    import numpy as np
+    f = rgb.astype(np.int16)
+    rows = np.flatnonzero(f.sum(2).mean(1) > 30)
+    if len(rows) < 20:
+        return False
+    f = f[rows[0]:rows[-1] + 1]
+    r, g, b = f[..., 0], f[..., 1], f[..., 2]
+    red = (r > 40) & (r > 2.2 * g) & (r > 2.2 * b)
+    if red.mean() < 0.60:
+        return False
+    mean, std = float(r[red].mean()), float(r[red].std())
+    lettering = float((f.min(2) > 140).mean())
+    return mean < 115 and std < 38 and (lettering >= 0.02 or std < 15)
 
 
 def bumper_guard_on(cfg) -> bool:
@@ -422,11 +447,16 @@ def bumper_guard_on(cfg) -> bool:
 
 
 def window_is_clean(cfg, path: Path, start: float, length: float, lb_crop: str | None, src_w: int, src_h: int) -> bool:
-    """True when fewer than two of four frames spread over [start, start + length] are cards (see is_card). A window that cannot be
-    read counts as clean: the guard only ever moves a cut, it never stops one."""
+    """False when two of four frames spread over [start, start + length] are cards (see is_card), or when two frames from
+    start to RED_LOOKAHEAD past the end are a red logo card (see is_red_card). A window that cannot be read counts as
+    clean: the guard only ever moves a cut, it never stops one."""
     try:
         frames, _ = _extract(cfg, path, start, length, lb_crop, src_w, src_h, 4 / max(length, 0.5), 4, 20.0)
-        return sum(is_card(f) for f in frames) < 2        # a single fade frame is normal; a card holds for a second or more
+        if sum(is_card(f) for f in frames) >= 2:          # a single fade frame is normal; a card holds for a second or more
+            return False
+        span = length + RED_LOOKAHEAD
+        colour, _ = _extract(cfg, path, start, span, lb_crop, src_w, src_h, 2.0, int(span * 2) + 1, 20.0, rgb=True)
+        return sum(is_red_card(f) for f in colour) < 2
     except Exception as exc:
         log.info("media-job: bumper guard skipped for %s (%s)", Path(path).name, type(exc).__name__)
         return True

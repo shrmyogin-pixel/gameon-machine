@@ -174,6 +174,67 @@ class Plan(unittest.TestCase):
         self.assertIsNone(sc.plan_still_crop(c, Path("does-not-exist.jpg")))
 
 
+from clipper import smart_crop  # noqa: E402
+
+
+class RedLogo(unittest.TestCase):
+    def frame(self, level=85, noise=8, lettering=True):
+        import numpy as np
+        rs = np.random.RandomState(3)
+        f = np.zeros((270, 480, 3))
+        f[..., 0] = level + rs.normal(0, noise, (270, 480))
+        f[..., 1:] = 6
+        if lettering:
+            f[110:160, 110:370] = 215
+        return np.clip(f, 0, 255).astype(np.uint8)
+
+    def test_silver_lettering_on_flat_dark_red(self):
+        self.assertTrue(smart_crop.is_red_card(self.frame()))
+
+    def test_the_fade_out_without_lettering(self):
+        self.assertTrue(smart_crop.is_red_card(self.frame(level=60, noise=6, lettering=False)))
+
+    def test_it_is_found_inside_letterbox_bars(self):
+        f = self.frame()
+        f[:40] = 0
+        f[-40:] = 0
+        self.assertTrue(smart_crop.is_red_card(f))
+
+    def test_a_bright_red_shot_is_not_a_logo(self):
+        self.assertFalse(smart_crop.is_red_card(self.frame(level=185, noise=25)))
+
+    def test_a_textured_red_shot_is_not_a_logo(self):
+        self.assertFalse(smart_crop.is_red_card(self.frame(level=110, noise=50)))
+
+    def test_an_ordinary_or_black_frame_is_not_a_logo(self):
+        import numpy as np
+        self.assertFalse(smart_crop.is_red_card(np.full((270, 480, 3), 120, np.uint8)))
+        self.assertFalse(smart_crop.is_red_card(np.zeros((270, 480, 3), np.uint8)))
+
+    def check(self, colour_frames):
+        import numpy as np
+        from unittest import mock
+        gray = [np.random.RandomState(1).randint(0, 255, (270, 480)).astype(np.uint8)] * 4
+        calls = []
+
+        def extract(cfg, path, start, dur, *args, rgb=False):
+            calls.append((dur, rgb))
+            return (colour_frames if rgb else gray), []
+        with mock.patch.object(smart_crop, "_extract", extract):
+            clean = smart_crop.window_is_clean(None, "t.mp4", 24.0, 3.0, None, 1920, 1080)
+        return clean, calls
+
+    def test_a_window_leading_into_the_logo_is_rejected(self):
+        plain = self.frame(level=185, noise=25)
+        clean, calls = self.check([plain] * 9 + [self.frame()] * 2)
+        self.assertFalse(clean)
+        self.assertIn((3.0 + smart_crop.RED_LOOKAHEAD, True), calls)
+
+    def test_a_single_red_frame_does_not_reject_a_window(self):
+        plain = self.frame(level=185, noise=25)
+        self.assertTrue(self.check([plain] * 10 + [self.frame()])[0])
+
+
 if __name__ == "__main__":
     unittest.main()
 
